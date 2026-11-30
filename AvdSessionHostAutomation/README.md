@@ -83,8 +83,10 @@ variable group, so it runs on either model without code changes:
   principal owns. Owning the group is the permission; no tenant-wide Graph
   write is granted. The group must be an assigned cloud security group.
 - Host-pool write exists only to renew the registration token; the failure
-  path drains the host (`allowNewSession=false`) and preserves the VM for
-  investigation.
+  path (including a cancelled or timed-out run) drains the host
+  (`allowNewSession=false`) and deallocates the VM, preserving it for
+  investigation. Both act only on a VM tagged with the run's RITM and user,
+  never on another request's desktop.
 - Under the shared Contributor connection, subscription RBAC no longer
   limits the pipeline's identity, so these code guards plus restricted
   service-connection authorization and protected YAML are the effective
@@ -159,6 +161,7 @@ Details and rationale in section 8 of
 │   ├── New-AvdSessionHost.ps1
 │   ├── Set-AvdDrainMode.ps1
 │   ├── Set-AvdPersonalDesktopAssignment.ps1
+│   ├── Set-AvdSessionHostPowerState.ps1
 │   ├── Test-AvdProvisionRequest.ps1
 │   ├── Update-ServiceNowRitm.ps1
 │   └── Wait-AvdReadiness.ps1
@@ -201,8 +204,12 @@ az login
 The script refuses a RITM that has a run in progress or already succeeded
 (`-Force` overrides the second case for an approved rebuild), previews the run
 without starting it, and with `-Wait` prints text for the RITM work notes. A
-failed build keeps the VM and drains it: do not delete it, add the run link to
-the RITM, and escalate.
+failed build keeps the VM, drains it, and deallocates it so it stops costing
+compute: do not delete it. Start it if you need to look inside. To finish the
+build, queue a new run with the same RITM (no `-Force` needed after a failure):
+it starts the VM, runs again only the extensions that did not succeed, and
+completes readiness and assignment. "Rerun failed stages" in Azure DevOps also
+works for a transient failure, but it reruns the original commit.
 
 ## Repository protection
 

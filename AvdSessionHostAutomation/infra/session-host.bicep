@@ -86,6 +86,20 @@ param acceleratedNetworking bool = true
 @description('Additional tags. Required lifecycle tags cannot be overridden.')
 param tags object = {}
 
+// An extension runs again only when its settings or forceUpdateTag change.
+// New-AvdSessionHost.ps1 passes each extension's current tag back unchanged
+// when it succeeded, and a new tag when it did not, so a rerun repeats only
+// the extensions that failed. Empty leaves the tag unset.
+// https://learn.microsoft.com/azure/templates/microsoft.compute/virtualmachines/extensions
+@description('forceUpdateTag for the ExtendOsVolume extension.')
+param extendOsVolumeForceUpdateTag string = ''
+
+@description('forceUpdateTag for the AADLoginForWindows extension.')
+param entraJoinForceUpdateTag string = ''
+
+@description('forceUpdateTag for the MicrosoftPowershellDSC extension.')
+param avdRegistrationForceUpdateTag string = ''
+
 var requiredTags = {
   ManagedBy: 'AvdProduction'
   Workload: 'AVDSessionHost'
@@ -198,6 +212,8 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-03-01' = {
 
 // Entra join plus automatic Intune MDM enrollment. Intune then delivers policy,
 // applications, and Defender for Endpoint onboarding; no MDE extension is used.
+// Runs after ExtendOsVolume, so C: is resized before Intune policy (BitLocker,
+// update rings, app installs, restarts) starts arriving on the machine.
 resource entraJoinAndIntune 'Microsoft.Compute/virtualMachines/extensions@2024-03-01' = {
   parent: vm
   name: 'AADLoginForWindows'
@@ -207,10 +223,14 @@ resource entraJoinAndIntune 'Microsoft.Compute/virtualMachines/extensions@2024-0
     type: 'AADLoginForWindows'
     typeHandlerVersion: '1.0'
     autoUpgradeMinorVersion: true
+    forceUpdateTag: empty(entraJoinForceUpdateTag) ? null : entraJoinForceUpdateTag
     settings: {
       mdmId: mdmId
     }
   }
+  dependsOn: [
+    extendOsVolume
+  ]
 }
 
 resource avdRegistration 'Microsoft.Compute/virtualMachines/extensions@2024-03-01' = {
@@ -222,6 +242,7 @@ resource avdRegistration 'Microsoft.Compute/virtualMachines/extensions@2024-03-0
     type: 'DSC'
     typeHandlerVersion: '2.83'
     autoUpgradeMinorVersion: true
+    forceUpdateTag: empty(avdRegistrationForceUpdateTag) ? null : avdRegistrationForceUpdateTag
     settings: {
       modulesUrl: avdDscConfigurationUri
       configurationFunction: 'Configuration.ps1\\AddSessionHost'
@@ -247,6 +268,13 @@ resource avdRegistration 'Microsoft.Compute/virtualMachines/extensions@2024-03-0
 // the disk. It does nothing when there is no space to gain (for example an
 // image whose recovery partition follows C:), and an unchanged command is
 // not run again when an existing VM is converged.
+//
+// It is the first extension, on a freshly booted machine. It used to run
+// last, after the Entra join and the AVD agent, and intermittently failed the
+// whole deployment while Intune policy was arriving. Each attempt refreshes
+// the storage cache first; a failed attempt is retried, and the extension
+// fails only when every attempt has. A retry after a resize that did
+// complete finds no space left to gain and succeeds.
 resource extendOsVolume 'Microsoft.Compute/virtualMachines/extensions@2024-03-01' = {
   parent: vm
   name: 'ExtendOsVolume'
@@ -256,13 +284,11 @@ resource extendOsVolume 'Microsoft.Compute/virtualMachines/extensions@2024-03-01
     type: 'CustomScriptExtension'
     typeHandlerVersion: '1.10'
     autoUpgradeMinorVersion: true
+    forceUpdateTag: empty(extendOsVolumeForceUpdateTag) ? null : extendOsVolumeForceUpdateTag
     settings: {
-      commandToExecute: 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference = \'Stop\'; $partition = Get-Partition -DriveLetter C; $maximum = (Get-PartitionSupportedSize -DriveLetter C).SizeMax; if ($maximum -gt ($partition.Size + 1GB)) { Resize-Partition -DriveLetter C -Size $maximum; \'Extended C: to {0:N1} GiB.\' -f ($maximum / 1GB) } else { \'C: already uses the available space.\' }"'
+      commandToExecute: 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference = \'Stop\'; for ($attempt = 1; ; $attempt++) { try { Update-HostStorageCache; $partition = Get-Partition -DriveLetter C; $maximum = (Get-PartitionSupportedSize -DriveLetter C).SizeMax; if ($maximum -gt ($partition.Size + 1GB)) { Resize-Partition -DriveLetter C -Size $maximum; \'Extended C: to {0:N1} GiB on attempt {1}.\' -f ($maximum / 1GB), $attempt } else { \'C: already uses the available space.\' }; break } catch { if ($attempt -ge 6) { throw }; \'Attempt {0} failed; retrying in 30 seconds: {1}\' -f $attempt, $_.Exception.Message; Start-Sleep -Seconds 30 } }"'
     }
   }
-  dependsOn: [
-    avdRegistration
-  ]
 }
 
 output vmId string = vm.id

@@ -9,6 +9,7 @@ BeforeAll {
     $script:assignScript = Join-Path $script:scriptsRoot 'Set-AvdPersonalDesktopAssignment.ps1'
     $script:groupScript = Join-Path $script:scriptsRoot 'Add-AvdUserToAccessGroup.ps1'
     $script:drainScript = Join-Path $script:scriptsRoot 'Set-AvdDrainMode.ps1'
+    $script:powerScript = Join-Path $script:scriptsRoot 'Set-AvdSessionHostPowerState.ps1'
     $script:serviceNowScript = Join-Path $script:scriptsRoot 'Update-ServiceNowRitm.ps1'
     $script:pipelinePath = Join-Path $script:repoRoot 'pipelines/azure-pipelines-avd-provision.yml'
     $script:sessionHostBicep = Join-Path $script:repoRoot 'infra/session-host.bicep'
@@ -183,6 +184,7 @@ Describe 'New-AvdSessionHost' {
             # tier-calls.txt records each disk call for the assertions.
             Set-Content -LiteralPath (Join-Path $TestDrive 'tier.txt') -Value 'P15'
             Set-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Value '[]'
+            Set-Content -LiteralPath (Join-Path $TestDrive 'extensions.json') -Value '[]'
             Mock Start-Sleep { }
             Mock az {
                 $global:LASTEXITCODE = 0
@@ -191,6 +193,7 @@ Describe 'New-AvdSessionHost' {
                     'account show*' { '{"id":"sub-1","tenantId":"tenant-1"}' }
                     'rest --method GET --url https://graph.microsoft.com/v1.0/users/*' { '{"id":"user-1","userPrincipalName":"user@contoso.com","accountEnabled":true}' }
                     'vm list*' { Get-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Raw }
+                    'vm extension list*' { Get-Content -LiteralPath (Join-Path $TestDrive 'extensions.json') -Raw }
                     'rest --method POST --url *retrieveRegistrationToken*' { '{"token":"fixture-token","expirationTime":"2099-01-01T00:00:00Z"}' }
                     'deployment group what-if*' {
                         $path = ([string]($args | Where-Object { "$_" -like '@*' } | Select-Object -First 1)).Substring(1)
@@ -282,6 +285,39 @@ Describe 'New-AvdSessionHost' {
         It 'checks the baseline against the size an existing VM keeps' {
             Set-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Value '[{"name":"AVD0012345","tags":{"RITM":"RITM0012345","RequestedFor":"user@contoso.com"},"storageProfile":{"osDisk":{"diskSizeGB":1024}}}]'
             { & $script:deployScript @script:premiumArguments -OsDiskPerformanceTier 'P20' -WhatIf *>&1 | Out-Null } | Should -Throw '*below the P30 baseline*'
+        }
+
+        # Reliability: an extension that failed has unchanged settings on a
+        # rerun, so it would never run again without a new forceUpdateTag.
+        It 'runs again only the extensions of an existing VM that did not succeed' {
+            Set-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Value '[{"name":"AVD0012345","tags":{"RITM":"RITM0012345","RequestedFor":"user@contoso.com"},"storageProfile":{"osDisk":{"diskSizeGB":256}}}]'
+            Set-Content -LiteralPath (Join-Path $TestDrive 'extensions.json') -Value '[{"name":"ExtendOsVolume","provisioningState":"Succeeded","forceUpdateTag":"rerun-20261101000000"},{"name":"AADLoginForWindows","provisioningState":"Succeeded","forceUpdateTag":null},{"name":"MicrosoftPowershellDSC","provisioningState":"Failed","forceUpdateTag":null}]'
+            $output = & $script:deployScript @script:deployArguments -WhatIf *>&1 | Out-String
+            $parameters = (Get-Content -LiteralPath (Join-Path $TestDrive 'parameters.json') -Raw | ConvertFrom-Json).parameters
+            $parameters.extendOsVolumeForceUpdateTag.value | Should -BeExactly 'rerun-20261101000000'
+            $parameters.entraJoinForceUpdateTag.value | Should -BeExactly ''
+            $parameters.avdRegistrationForceUpdateTag.value | Should -Match '\Arerun-\d{14}\z'
+            $output | Should -BeLike "*Resume: extension 'MicrosoftPowershellDSC' is 'Failed' and will run again*"
+            $output | Should -BeLike "*Resume: extension 'AADLoginForWindows' succeeded earlier and is not run again*"
+        }
+
+        It 'installs a missing extension without forcing it' {
+            Set-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Value '[{"name":"AVD0012345","tags":{"RITM":"RITM0012345","RequestedFor":"user@contoso.com"},"storageProfile":{"osDisk":{"diskSizeGB":256}}}]'
+            Set-Content -LiteralPath (Join-Path $TestDrive 'extensions.json') -Value '[{"name":"ExtendOsVolume","provisioningState":"Failed"}]'
+            $output = & $script:deployScript @script:deployArguments -WhatIf *>&1 | Out-String
+            $parameters = (Get-Content -LiteralPath (Join-Path $TestDrive 'parameters.json') -Raw | ConvertFrom-Json).parameters
+            $parameters.extendOsVolumeForceUpdateTag.value | Should -Match '\Arerun-'
+            $parameters.avdRegistrationForceUpdateTag.value | Should -BeExactly ''
+            $output | Should -BeLike "*Resume: extension 'MicrosoftPowershellDSC' is not installed yet*"
+        }
+
+        It 'passes empty extension tags for a new VM without listing extensions' {
+            & $script:deployScript @script:deployArguments -WhatIf *>&1 | Out-Null
+            $parameters = (Get-Content -LiteralPath (Join-Path $TestDrive 'parameters.json') -Raw | ConvertFrom-Json).parameters
+            foreach ($name in 'extendOsVolumeForceUpdateTag', 'entraJoinForceUpdateTag', 'avdRegistrationForceUpdateTag') {
+                $parameters.$name.value | Should -BeExactly ''
+            }
+            Should -Invoke az -Times 0 -Exactly -ParameterFilter { ($args -join ' ') -like 'vm extension list*' }
         }
     }
 
@@ -511,6 +547,50 @@ Describe 'Set-AvdPersonalDesktopAssignment' {
         & $script:assignScript @script:assignArguments -SelfDeallocateRoleId '11111111-1111-1111-1111-111111111111' -WhatIf *>&1 | Out-Null
         Should -Invoke az -Times 0 -Exactly -ParameterFilter { ($args -join ' ') -like 'role assignment create*' }
         Should -Invoke az -Times 0 -Exactly -ParameterFilter { ($args -join ' ') -like '*--method PATCH*' }
+    }
+
+    Context 'Waiting for Available' {
+        BeforeEach {
+            # Each sessionHosts GET returns the next status from the queue.
+            Set-Content -LiteralPath (Join-Path $TestDrive 'status-queue.txt') -Value @('Unavailable', 'Unavailable', 'Available')
+            Mock Start-Sleep { }
+            Mock az {
+                $global:LASTEXITCODE = 0
+                $command = $args -join ' '
+                switch -Wildcard ($command) {
+                    'rest --method GET --url https://graph.microsoft.com/v1.0/users/*' { '{"id":"user-1","accountEnabled":true}' }
+                    'role assignment list*' { '[]' }
+                    'role assignment create*' { '{"id":"assignment-1"}' }
+                    'rest --method GET --url *sessionHosts*' {
+                        $queue = Join-Path $TestDrive 'status-queue.txt'
+                        $lines = @(Get-Content -LiteralPath $queue)
+                        if ($lines.Count -gt 1) { Set-Content -LiteralPath $queue -Value $lines[1..($lines.Count - 1)] -WhatIf:$false }
+                        "{`"value`":[{`"name`":`"vdpool-prod/AVD0012345.contoso.com`",`"id`":`"/host`",`"properties`":{`"status`":`"$($lines[0])`",`"allowNewSession`":false,`"assignedUser`":null}}]}"
+                    }
+                    'rest --method PATCH*' { '{}' }
+                    default { throw "Unexpected az call in test: az $command" }
+                }
+            }
+        }
+
+        It 'fails at once by default when the host is not Available' {
+            { & $script:assignScript @script:assignArguments *>&1 | Out-Null } | Should -Throw "*is 'Unavailable', not Available*"
+            Should -Invoke Start-Sleep -Times 0 -Exactly
+        }
+
+        It 'waits for a host that was just started and then assigns it' {
+            $output = & $script:assignScript @script:assignArguments -AvailableTimeoutMinutes 20 *>&1 | Out-String
+            $output | Should -BeLike '*waiting for it to report Available*Assigned*'
+            Should -Invoke Start-Sleep -Times 2 -Exactly
+            Should -Invoke az -Times 1 -Exactly -ParameterFilter { ($args -join ' ') -like '*--method PATCH*' }
+        }
+
+        It 'gives up after the timeout' {
+            Set-Content -LiteralPath (Join-Path $TestDrive 'status-queue.txt') -Value 'Unavailable'
+            { & $script:assignScript @script:assignArguments -AvailableTimeoutMinutes 1 *>&1 | Out-Null } | Should -Throw '*not Available*'
+            Should -Invoke Start-Sleep -Times 2 -Exactly
+            Should -Invoke az -Times 0 -Exactly -ParameterFilter { ($args -join ' ') -like '*--method PATCH*' }
+        }
     }
 
     Context 'UserAccessMode' {
@@ -763,6 +843,7 @@ Describe 'Set-AvdDrainMode' {
             $global:LASTEXITCODE = 0
             $command = $args -join ' '
             switch -Wildcard ($command) {
+                'vm list*' { '[{"name":"AVD0012345","tags":{"RITM":"RITM0012345","RequestedFor":"user@contoso.com"}}]' }
                 'rest --method GET --url *sessionHosts*' { '{"value":[{"name":"vdpool-prod/AVD0012345.contoso.com","id":"/host","properties":{"status":"Available","allowNewSession":true}}]}' }
                 'rest --method PATCH*' { '' }
                 default { throw "Unexpected az call in test: az $command" }
@@ -773,6 +854,9 @@ Describe 'Set-AvdDrainMode' {
             PlatformResourceGroupName = 'rg-avd'
             HostPoolName = 'vdpool-prod'
             VmName = 'AVD0012345'
+            SessionHostResourceGroupName = 'rg-hosts'
+            RitmNumber = 'RITM0012345'
+            RequestedForUpn = 'user@contoso.com'
         }
     }
 
@@ -790,6 +874,7 @@ Describe 'Set-AvdDrainMode' {
             $global:LASTEXITCODE = 0
             $command = $args -join ' '
             switch -Wildcard ($command) {
+                'vm list*' { '[{"name":"AVD0012345","tags":{"RITM":"RITM0012345","RequestedFor":"user@contoso.com"}}]' }
                 'rest --method GET --url *sessionHosts*' { '{"value":[{"name":"vdpool-prod/AVD0012345.contoso.com","id":"/host","properties":{"status":"Available","allowNewSession":true}}]}' }
                 'rest --method PATCH*' {
                     $bodyArgument = [string]$args[([array]::IndexOf($args, '--body')) + 1]
@@ -811,12 +896,185 @@ Describe 'Set-AvdDrainMode' {
             $global:LASTEXITCODE = 0
             $command = $args -join ' '
             switch -Wildcard ($command) {
+                'vm list*' { '[{"name":"AVD0012345","tags":{"RITM":"RITM0012345","RequestedFor":"user@contoso.com"}}]' }
                 'rest --method GET --url *sessionHosts*' { '{"value":[]}' }
                 default { throw "Unexpected az call in test: az $command" }
             }
         }
         $output = & $script:drainScript @script:drainArguments *>&1 | Out-String
         $output | Should -BeLike '*no drain-mode change was required*'
+    }
+
+    # Regression guard: a run that failed because the host name belongs to
+    # another request must never drain that other person's desktop.
+    It 'never drains a VM that belongs to <Name>' -TestCases @(
+        @{ Name = 'another RITM'; VmList = '[{"name":"AVD0012345","tags":{"RITM":"RITM0099999","RequestedFor":"user@contoso.com"}}]' }
+        @{ Name = 'another user'; VmList = '[{"name":"AVD0012345","tags":{"RITM":"RITM0012345","RequestedFor":"other@contoso.com"}}]' }
+        @{ Name = 'no request (untagged)'; VmList = '[{"name":"AVD0012345"}]' }
+    ) {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Value $VmList
+        Mock az {
+            $global:LASTEXITCODE = 0
+            $command = $args -join ' '
+            switch -Wildcard ($command) {
+                'vm list*' { Get-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Raw }
+                'rest --method GET --url *sessionHosts*' { '{"value":[{"name":"vdpool-prod/AVD0012345.contoso.com","id":"/host","properties":{"status":"Available","allowNewSession":true}}]}' }
+                'rest --method PATCH*' { '' }
+                default { throw "Unexpected az call in test: az $command" }
+            }
+        }
+        & $script:drainScript @script:drainArguments *>&1 | Out-String | Should -BeLike '*drain mode was not changed*'
+        Should -Invoke az -Times 0 -Exactly -ParameterFilter { ($args -join ' ') -like '*sessionHosts*' }
+    }
+
+    It 'changes nothing when the VM does not exist' {
+        Mock az {
+            $global:LASTEXITCODE = 0
+            $command = $args -join ' '
+            switch -Wildcard ($command) {
+                'vm list*' { '[]' }
+                default { throw "Unexpected az call in test: az $command" }
+            }
+        }
+        & $script:drainScript @script:drainArguments *>&1 | Out-String | Should -BeLike "*No VM named 'AVD0012345'*drain mode was not changed*"
+    }
+}
+
+Describe 'Set-AvdSessionHostPowerState' {
+    BeforeEach {
+        # State lives in TestDrive files so a start or deallocate changes what
+        # the next instance-view read sees. power-calls.txt records changes.
+        Set-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Value '[{"name":"AVD0012345","tags":{"RITM":"RITM0012345","RequestedFor":"user@contoso.com"}}]'
+        Set-Content -LiteralPath (Join-Path $TestDrive 'power.txt') -Value 'running'
+        Set-Content -LiteralPath (Join-Path $TestDrive 'deployments.json') -Value '[{"name":"avd-avd0012345-20261101000000","properties":{"provisioningState":"Succeeded"}}]'
+        Mock Start-Sleep { }
+        Mock az {
+            $global:LASTEXITCODE = 0
+            $command = $args -join ' '
+            switch -Wildcard ($command) {
+                'vm list*' { Get-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Raw }
+                'vm get-instance-view*' {
+                    $power = (Get-Content -LiteralPath (Join-Path $TestDrive 'power.txt') -Raw).Trim()
+                    $statuses = @(@{ code = 'ProvisioningState/succeeded' })
+                    if ($power) { $statuses += @{ code = "PowerState/$power" } }
+                    @{ name = 'AVD0012345'; instanceView = @{ statuses = $statuses } } | ConvertTo-Json -Depth 5
+                }
+                'deployment group list*' {
+                    # A list file per call lets a test script a deployment
+                    # that finishes after the first check.
+                    $queue = Join-Path $TestDrive 'deployments-queue.txt'
+                    if (Test-Path -LiteralPath $queue) {
+                        $lines = @(Get-Content -LiteralPath $queue)
+                        if ($lines.Count -gt 1) { Set-Content -LiteralPath $queue -Value $lines[1..($lines.Count - 1)] -WhatIf:$false }
+                        $lines[0]
+                    }
+                    else { Get-Content -LiteralPath (Join-Path $TestDrive 'deployments.json') -Raw }
+                }
+                'vm start*' {
+                    Set-Content -LiteralPath (Join-Path $TestDrive 'power.txt') -Value 'running' -WhatIf:$false
+                    Add-Content -LiteralPath (Join-Path $TestDrive 'power-calls.txt') -Value 'start' -WhatIf:$false
+                    ''
+                }
+                'vm deallocate*' {
+                    Set-Content -LiteralPath (Join-Path $TestDrive 'power.txt') -Value 'deallocated' -WhatIf:$false
+                    Add-Content -LiteralPath (Join-Path $TestDrive 'power-calls.txt') -Value 'deallocate' -WhatIf:$false
+                    ''
+                }
+                default { throw "Unexpected az call in test: az $command" }
+            }
+        }
+        $script:powerArguments = @{
+            SubscriptionId = 'sub-1'
+            ResourceGroupName = 'rg-hosts'
+            VmName = 'AVD0012345'
+            RitmNumber = 'RITM0012345'
+            RequestedForUpn = 'user@contoso.com'
+        }
+        $script:powerCalls = Join-Path $TestDrive 'power-calls.txt'
+        # TestDrive persists across the tests of one Describe block.
+        Remove-Item -LiteralPath $script:powerCalls, (Join-Path $TestDrive 'deployments-queue.txt') -ErrorAction SilentlyContinue
+    }
+
+    It 'deallocates a running VM of this request' {
+        & $script:powerScript @script:powerArguments -State Deallocated *>&1 | Out-String | Should -BeLike "*Deallocated 'AVD0012345' (was running)*"
+        Get-Content -LiteralPath $script:powerCalls | Should -Be @('deallocate')
+    }
+
+    It 'starts a deallocated VM of this request' {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'power.txt') -Value 'deallocated'
+        & $script:powerScript @script:powerArguments -State Running *>&1 | Out-String | Should -BeLike "*Started 'AVD0012345' (was deallocated)*"
+        Get-Content -LiteralPath $script:powerCalls | Should -Be @('start')
+    }
+
+    It 'changes nothing when the VM is already <State>' -TestCases @(
+        @{ State = 'Running'; Power = 'running' }
+        @{ State = 'Deallocated'; Power = 'deallocated' }
+    ) {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'power.txt') -Value $Power
+        & $script:powerScript @script:powerArguments -State $State *>&1 | Out-String | Should -BeLike '*is already*'
+        Test-Path -LiteralPath $script:powerCalls | Should -BeFalse
+    }
+
+    It 'with -WhatIf reports the change but makes none' {
+        & $script:powerScript @script:powerArguments -State Deallocated -WhatIf *>&1 | Out-String | Should -BeLike '*Would deallocate*Nothing was changed*'
+        Test-Path -LiteralPath $script:powerCalls | Should -BeFalse
+    }
+
+    It 'does nothing when no VM exists yet' {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Value '[]'
+        & $script:powerScript @script:powerArguments -State Running *>&1 | Out-String | Should -BeLike '*nothing to set to Running*'
+        Should -Invoke az -Times 1 -Exactly
+    }
+
+    It 'never deallocates a VM that belongs to another request' {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Value '[{"name":"AVD0012345","tags":{"RITM":"RITM0099999","RequestedFor":"other@contoso.com"}}]'
+        & $script:powerScript @script:powerArguments -State Deallocated *>&1 | Out-String | Should -BeLike '*belongs to another request*'
+        Test-Path -LiteralPath $script:powerCalls | Should -BeFalse
+        Should -Invoke az -Times 0 -Exactly -ParameterFilter { ($args -join ' ') -like 'vm get-instance-view*' }
+    }
+
+    It 'refuses to start a VM that belongs to another request' {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'vm-list.json') -Value '[{"name":"AVD0012345","tags":{"RITM":"RITM0099999","RequestedFor":"other@contoso.com"}}]'
+        { & $script:powerScript @script:powerArguments -State Running *>&1 | Out-Null } | Should -Throw '*belongs to RITM*It was not started*'
+        Test-Path -LiteralPath $script:powerCalls | Should -BeFalse
+    }
+
+    # A cancelled run does not stop its ARM deployment; deallocating in the
+    # middle of it would collide with the extensions still installing.
+    It 'waits for a deployment of this VM that is still running' {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'deployments-queue.txt') -Value @(
+            '[{"name":"avd-avd0012345-20261130120000","properties":{"provisioningState":"Running"}}]'
+            '[{"name":"avd-avd0012345-20261130120000","properties":{"provisioningState":"Succeeded"}}]'
+        )
+        & $script:powerScript @script:powerArguments -State Deallocated *>&1 | Out-String | Should -BeLike '*Waiting for deployment*Deallocated*'
+        Should -Invoke Start-Sleep -Times 1 -Exactly
+        Get-Content -LiteralPath $script:powerCalls | Should -Be @('deallocate')
+    }
+
+    It 'ignores running deployments of other VMs' {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'deployments.json') -Value '[{"name":"avd-avd00123456-20261130120000","properties":{"provisioningState":"Running"}}]'
+        & $script:powerScript @script:powerArguments -State Deallocated *>&1 | Out-Null
+        Should -Invoke Start-Sleep -Times 0 -Exactly
+    }
+
+    It 'gives up when the deployment outlasts the timeout' {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'deployments.json') -Value '[{"name":"avd-avd0012345-20261130120000","properties":{"provisioningState":"Running"}}]'
+        { & $script:powerScript @script:powerArguments -State Deallocated -TimeoutMinutes 1 -PollSeconds 30 *>&1 | Out-Null } | Should -Throw '*still running after 1 minutes*'
+        Should -Invoke Start-Sleep -Times 2 -Exactly
+        Test-Path -LiteralPath $script:powerCalls | Should -BeFalse
+    }
+
+    It 'waits for a VM that is still deallocating before starting it' {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'power.txt') -Value 'deallocating'
+        Mock Start-Sleep { Set-Content -LiteralPath (Join-Path $TestDrive 'power.txt') -Value 'deallocated' -WhatIf:$false }
+        & $script:powerScript @script:powerArguments -State Running *>&1 | Out-String | Should -BeLike "*is 'deallocating'*Started*"
+        Get-Content -LiteralPath $script:powerCalls | Should -Be @('start')
+    }
+
+    It 'does not start a VM that reports no power state' {
+        Set-Content -LiteralPath (Join-Path $TestDrive 'power.txt') -Value ''
+        & $script:powerScript @script:powerArguments -State Running *>&1 | Out-String | Should -BeLike '*reports no power state*'
+        Test-Path -LiteralPath $script:powerCalls | Should -BeFalse
     }
 }
 
@@ -923,6 +1181,42 @@ Describe 'Provision pipeline' {
         $script:pipeline | Should -Match '(?s)Add the user to the workload access group.*?azureSubscription: \$\(AVD_ASSIGNMENT_SERVICE_CONNECTION\)'
     }
 
+    It 'starts a stopped VM before deploying and before the readiness checks' {
+        $deploy = $script:pipeline.IndexOf('New-AvdSessionHost.ps1')
+        $readiness = $script:pipeline.IndexOf('Wait-AvdReadiness.ps1')
+        $starts = @([regex]::Matches($script:pipeline, "(?s)Set-AvdSessionHostPowerState\.ps1'.{0,400}?-State Running") | ForEach-Object Index)
+        $assign = $script:pipeline.IndexOf('Set-AvdPersonalDesktopAssignment.ps1')
+        $starts.Count | Should -Be 3
+        $starts[0] | Should -BeLessThan $deploy
+        $starts[1] | Should -BeGreaterThan $deploy
+        $starts[1] | Should -BeLessThan $readiness
+        # Assign: "Rerun failed stages" after an Assign failure skips Readiness.
+        $starts[2] | Should -BeGreaterThan $readiness
+        $starts[2] | Should -BeLessThan $script:pipeline.IndexOf('Add-AvdUserToAccessGroup.ps1')
+        $assign | Should -BeGreaterThan $starts[2]
+        $script:pipeline | Should -Match '-AvailableTimeoutMinutes 20'
+    }
+
+    It 'runs failure handling for failed, cancelled, and timed-out runs' {
+        $script:pipeline | Should -Match '(?s)- stage: OnFailure.*?condition: or\(failed\(\), canceled\(\)\)'
+        $onFailure = $script:pipeline.Substring($script:pipeline.IndexOf('- stage: OnFailure'))
+        $onFailure = $onFailure.Substring($onFailure.IndexOf('steps:'))
+        # succeeded() is false in a cancelled run, so every step needs always().
+        @([regex]::Matches($onFailure, '(?m)^\s+condition: ')).Count | Should -Be 3
+        @([regex]::Matches($onFailure, '(?m)^\s+condition: ')).Count | Should -Be @([regex]::Matches($onFailure, '(?m)^\s+condition: (and\(always\(\)|always\(\))')).Count
+    }
+
+    It 'deallocates the failed VM and checks ownership before drain and power-off' {
+        $onFailure = $script:pipeline.Substring($script:pipeline.IndexOf('- stage: OnFailure'))
+        $onFailure | Should -Match "(?s)Set-AvdSessionHostPowerState\.ps1'.*?-RitmNumber \`$env:RITM_NUMBER.*?-RequestedForUpn \`$env:REQUESTED_FOR_UPN.*?-State Deallocated"
+        $onFailure | Should -Match "(?s)Set-AvdDrainMode\.ps1'.*?-RitmNumber \`$env:RITM_NUMBER.*?-RequestedForUpn \`$env:REQUESTED_FOR_UPN"
+        $onFailure | Should -Match '(?s)Deallocate the failed VM.*?azureSubscription: \$\(AVD_DEPLOYMENT_SERVICE_CONNECTION\)'
+        # Lab finding: after a cancel, the deployment still running in Azure
+        # registered the host after the drain step had found nothing. The
+        # deallocate step waits for that deployment, so it must come first.
+        $onFailure.IndexOf('Set-AvdDrainMode.ps1') | Should -BeGreaterThan $onFailure.IndexOf("-State Deallocated")
+    }
+
     It 'reports readiness back to the build run' {
         $script:pipeline | Should -Match 'task\.uploadsummary'
     }
@@ -993,6 +1287,30 @@ Describe 'Infrastructure safety' {
     It 'session host extends C: only when there is space to gain' {
         $script:sessionHost | Should -Match "(?s)resource extendOsVolume.*?type: 'CustomScriptExtension'"
         $script:sessionHost | Should -Match ([regex]::Escape('if ($maximum -gt ($partition.Size + 1GB)) { Resize-Partition -DriveLetter C -Size $maximum'))
+    }
+
+    # Reliability: ExtendOsVolume ran last and intermittently failed builds
+    # while Intune policy was arriving. It now runs first and retries.
+    It 'session host extends C: first, with retries, before the Entra join' {
+        $extend = [regex]::Match($script:sessionHost, "(?s)resource extendOsVolume .*?\r?\n\}").Value
+        $extend | Should -Not -Match 'dependsOn'
+        $extend | Should -Match ([regex]::Escape('Update-HostStorageCache'))
+        $extend | Should -Match ([regex]::Escape('if ($attempt -ge 6) { throw }'))
+        $script:sessionHost | Should -Match "(?s)resource entraJoinAndIntune .*?dependsOn: \[\s*extendOsVolume\s*\]"
+        $script:sessionHost | Should -Match "(?s)resource avdRegistration .*?dependsOn: \[\s*entraJoinAndIntune\s*\]"
+    }
+
+    It 'session host lets a rerun repeat each extension through forceUpdateTag' {
+        foreach ($name in 'extendOsVolumeForceUpdateTag', 'entraJoinForceUpdateTag', 'avdRegistrationForceUpdateTag') {
+            $script:sessionHost | Should -Match "param $name string = ''"
+            $script:sessionHost | Should -Match ([regex]::Escape("forceUpdateTag: empty($name) ? null : $name"))
+        }
+    }
+
+    It 'deploy role can start and deallocate VMs but not delete them' {
+        $deployRole = [regex]::Match($script:access, "(?s)name: 'Deploy VMs'.*?\]").Value
+        $deployRole | Should -Match ([regex]::Escape("'Microsoft.Compute/virtualMachines/start/action'"))
+        $deployRole | Should -Match ([regex]::Escape("'Microsoft.Compute/virtualMachines/deallocate/action'"))
     }
 
     It 'access roles grant no delete action or network write' {

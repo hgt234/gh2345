@@ -30,7 +30,7 @@ roles on top of its Contributor grant.
 
 | Identity | Kind | Azure RBAC (custom, no delete actions) | API permissions (Application, admin consent) | Why it exists |
 |---|---|---|---|---|
-| `sc-avd-prod-deploy` | Entra app registration + WIF service connection | `AVD Prod Deploy VMs` (VM resource group), `AVD Prod Join Subnet` (network resource group), `AVD Prod Register Hosts` (host pool resource group) | Microsoft Graph `User.Read.All` | Deploys the VM, NIC, disk, and extensions; joins the existing subnet; gets or renews the host pool registration token |
+| `sc-avd-prod-deploy` | Entra app registration + WIF service connection | `AVD Prod Deploy VMs` (VM resource group), `AVD Prod Join Subnet` (network resource group), `AVD Prod Register Hosts` (host pool resource group) | Microsoft Graph `User.Read.All` | Deploys the VM, NIC, disk, and extensions; joins the existing subnet; gets or renews the host pool registration token; starts a stopped VM on a rerun and deallocates the VM of a failed build |
 | `sc-avd-prod-readiness` | Entra app registration + WIF service connection | `AVD Prod Check VMs` (VM resource group, includes VM Run Command), `AVD Prod Read Hosts` (host pool resource group) | Microsoft Graph `Device.Read.All`, `DeviceManagementManagedDevices.Read.All`; WindowsDefenderATP `Machine.Read.All` only if the MDE gate is enabled | Verifies the VM is running, Entra-joined, Intune-enrolled, has the base apps installed, and is Available in the pool |
 | `sc-avd-prod-assignment` | Entra app registration + WIF service connection | `AVD Prod Assign VM Login` (VM resource group), `AVD Prod Assign Desktop` (host pool resource group); both ABAC-constrained | Microsoft Graph `User.Read.All`; **owner** of the workload access group when `AVD_ACCESS_GROUP_ID` is set (no Graph write permission) | Grants the end user sign-in and desktop access, adds them to the access group, binds the personal host to them, and drains failed hosts |
 | ServiceNow callback OAuth client + `avd.integration` | ServiceNow inbound OAuth client credentials bound to a web-service-only user | None | `PATCH /api/now/table/sc_req_item/{sys_id}` only; write limited to the AVD status/hostname fields and `work_notes` | Lets the pipeline report Queued / In Progress / Ready / Failed back to the RITM |
@@ -166,7 +166,10 @@ admin consent.
   a session host; the compensating controls are the pipeline-only
   service-connection authorization and Activity Log monitoring. Disk write
   also covers setting a Premium SSD OS disk's performance tier after
-  deployment, when the workload configures one.
+  deployment, when the workload configures one. `virtualMachines/start/action`
+  starts a stopped VM when a build is rerun, and
+  `virtualMachines/deallocate/action` powers off the VM of a failed or
+  cancelled build; both act only on a VM tagged with the run's RITM and user.
 - *Join Subnet* (network resource group) is read plus `subnets/join/action`
   only. The identity can attach a NIC to the existing subnet but cannot
   create, change, or delete any network resource, so the peered network stack

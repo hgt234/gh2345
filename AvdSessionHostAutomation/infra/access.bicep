@@ -42,7 +42,7 @@ var assignmentCondition = '((!(ActionMatches{\'Microsoft.Authorization/roleAssig
 var roleSpecs = [
   {
     name: 'Deploy VMs'
-    description: 'Deploy session hosts in the workload resource group. No delete actions. Extension write executes as SYSTEM in the guest and is restricted to the deployment pipeline.'
+    description: 'Deploy session hosts in the workload resource group, start a stopped host on a rerun, and deallocate a host whose build failed. No delete actions. Extension write executes as SYSTEM in the guest and is restricted to the deployment pipeline.'
     resourceGroupName: sessionHostResourceGroupName
     principalId: deploymentPrincipalId
     condition: ''
@@ -56,6 +56,8 @@ var roleSpecs = [
       'Microsoft.Resources/deployments/operationStatuses/read'
       'Microsoft.Compute/*/read'
       'Microsoft.Compute/virtualMachines/write'
+      'Microsoft.Compute/virtualMachines/start/action'
+      'Microsoft.Compute/virtualMachines/deallocate/action'
       'Microsoft.Compute/virtualMachines/extensions/write'
       'Microsoft.Compute/disks/write'
       'Microsoft.Network/networkInterfaces/read'

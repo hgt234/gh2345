@@ -66,6 +66,13 @@
     the session hosts and Desktop Virtualization User on the application
     group. An empty value or an unresolved Azure DevOps macro means Direct.
 
+.PARAMETER AvailableTimeoutMinutes
+    How long to wait for the session host to report Available. 0 (default)
+    checks once. The pipeline waits, because "Rerun failed stages" after an
+    Assign failure reruns only this stage: the VM that the failure stage
+    deallocated has just been started, and its AVD agent needs a few minutes
+    to report in.
+
 .EXAMPLE
     ./Set-AvdPersonalDesktopAssignment.ps1 -SubscriptionId $sub -SessionHostResourceGroupName rg-avd-hosts -PlatformResourceGroupName rg-avd -HostPoolName vdpool-prod -DesktopAppGroupName vdag-prod -VmName AVD0012345 -RequestedForUpn user@contoso.com -WhatIf
 
@@ -85,7 +92,8 @@ param(
     [string]$SelfDeallocateRoleId = '',
     # Not a ValidateSet: an undefined variable arrives as the literal
     # $(AVD_USER_ACCESS_MODE) macro and must fall back to Direct.
-    [string]$UserAccessMode = 'Direct'
+    [string]$UserAccessMode = 'Direct',
+    [ValidateRange(0, 60)][int]$AvailableTimeoutMinutes = 0
 )
 
 Set-StrictMode -Version 3.0
@@ -193,15 +201,27 @@ if ($SelfDeallocateRoleId) {
     Grant-ScopedRoleAssignment -Scope $vmId -RoleDefinitionId $SelfDeallocateRoleId -PrincipalId $vmPrincipalId -PrincipalType 'ServicePrincipal'
 }
 
-$sessionHostResponse = Invoke-AzCliJson -ArgumentList @(
-    'rest', '--method', 'GET',
-    '--url', "https://management.azure.com$hostPoolId/sessionHosts?api-version=2024-04-03"
-)
-$sessionHost = @($sessionHostResponse.value) | Where-Object {
-    $leaf = (([string]$_.name -split '/')[-1] -split '\.')[0]
-    $leaf -ieq $VmName
-} | Select-Object -First 1
+function Get-SessionHost {
+    $sessionHostResponse = Invoke-AzCliJson -ArgumentList @(
+        'rest', '--method', 'GET',
+        '--url', "https://management.azure.com$hostPoolId/sessionHosts?api-version=2024-04-03"
+    )
+    return @($sessionHostResponse.value) | Where-Object {
+        $leaf = (([string]$_.name -split '/')[-1] -split '\.')[0]
+        $leaf -ieq $VmName
+    } | Select-Object -First 1
+}
+
+$sessionHost = Get-SessionHost
 if (-not $sessionHost) { throw "AVD session host '$VmName' was not found in '$HostPoolName'." }
+# Counting polls rather than reading the clock keeps this testable.
+$pollsLeft = $AvailableTimeoutMinutes * 2
+while ([string]$sessionHost.properties.status -ine 'Available' -and $pollsLeft-- -gt 0) {
+    Write-Output "AVD session host '$VmName' is '$($sessionHost.properties.status)'; waiting for it to report Available."
+    Start-Sleep -Seconds 30
+    $sessionHost = Get-SessionHost
+    if (-not $sessionHost) { throw "AVD session host '$VmName' was not found in '$HostPoolName'." }
+}
 if ([string]$sessionHost.properties.status -ine 'Available') {
     throw "AVD session host '$VmName' is '$($sessionHost.properties.status)', not Available."
 }

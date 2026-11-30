@@ -8,7 +8,13 @@
 # Networking, host pools, application groups, and workspaces are never created,
 # modified, or deleted. Only the VM, NIC, disk (and its performance tier),
 # extensions, registration token, user role assignments, the user's membership
-# in the workload access group, and the personal-host assignment are touched.
+# in the workload access group, the personal-host assignment, and the VM's
+# power state (started on a rerun, deallocated on failure) are touched.
+#
+# Reruns: queue a new run with the same RITM. Each stage converges what
+# exists: a stopped VM is started, extensions that failed run again, and
+# finished steps are no-ops. "Rerun failed stages" also works for transient
+# failures, but it uses the original run's commit.
 name: ${{ parameters.ritmNumber }}-$(Date:yyyyMMdd)$(Rev:.r)
 
 trigger: none
@@ -114,10 +120,34 @@ stages:
       requestedForUpn: $[ stageDependencies.ValidateRequest.Validate.outputs['request.requestedForUpn'] ]
     jobs:
       - job: DeployVm
-        timeoutInMinutes: 45
+        # Up to 30 minutes waiting for a deployment left running by a
+        # cancelled run, plus the deployment itself.
+        timeoutInMinutes: 75
         pool:
           vmImage: windows-latest
         steps:
+          # A rerun over a VM that a failed run deallocated: its extensions
+          # can only run again on a running VM. No VM yet means nothing to do.
+          - task: AzureCLI@2
+            displayName: Start the existing VM if it is stopped
+            env:
+              SUBSCRIPTION_ID: $(AVD_SUBSCRIPTION_ID)
+              RESOURCE_GROUP: $(AVD_SESSION_HOST_RESOURCE_GROUP)
+              VM_NAME: $(hostName)
+              RITM_NUMBER: $(ritmNumber)
+              REQUESTED_FOR_UPN: $(requestedForUpn)
+            inputs:
+              azureSubscription: $(AVD_DEPLOYMENT_SERVICE_CONNECTION)
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                & 'scripts/Set-AvdSessionHostPowerState.ps1' `
+                  -SubscriptionId $env:SUBSCRIPTION_ID `
+                  -ResourceGroupName $env:RESOURCE_GROUP `
+                  -VmName $env:VM_NAME `
+                  -RitmNumber $env:RITM_NUMBER `
+                  -RequestedForUpn $env:REQUESTED_FOR_UPN `
+                  -State Running
           - task: AzureCLI@2
             name: deployment
             displayName: What-if and additive VM deployment
@@ -189,12 +219,37 @@ stages:
     condition: succeeded()
     variables:
       hostName: $[ stageDependencies.ValidateRequest.Validate.outputs['request.hostName'] ]
+      ritmNumber: $[ stageDependencies.ValidateRequest.Validate.outputs['request.ritmNumber'] ]
+      requestedForUpn: $[ stageDependencies.ValidateRequest.Validate.outputs['request.requestedForUpn'] ]
     jobs:
       - job: ReadinessChecks
         timeoutInMinutes: 140
         pool:
           vmImage: windows-latest
         steps:
+          # "Rerun failed stages" skips a Provision stage that succeeded, so
+          # the VM a failed run deallocated is started here as well. Uses the
+          # deployment connection: the readiness connection stays read-only.
+          - task: AzureCLI@2
+            displayName: Start the VM if it is stopped
+            env:
+              SUBSCRIPTION_ID: $(AVD_SUBSCRIPTION_ID)
+              RESOURCE_GROUP: $(AVD_SESSION_HOST_RESOURCE_GROUP)
+              VM_NAME: $(hostName)
+              RITM_NUMBER: $(ritmNumber)
+              REQUESTED_FOR_UPN: $(requestedForUpn)
+            inputs:
+              azureSubscription: $(AVD_DEPLOYMENT_SERVICE_CONNECTION)
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                & 'scripts/Set-AvdSessionHostPowerState.ps1' `
+                  -SubscriptionId $env:SUBSCRIPTION_ID `
+                  -ResourceGroupName $env:RESOURCE_GROUP `
+                  -VmName $env:VM_NAME `
+                  -RitmNumber $env:RITM_NUMBER `
+                  -RequestedForUpn $env:REQUESTED_FOR_UPN `
+                  -State Running
           - task: AzureCLI@2
             displayName: Check Azure, Entra, Intune, apps, and AVD
             env:
@@ -273,12 +328,36 @@ stages:
     condition: succeeded()
     variables:
       hostName: $[ stageDependencies.ValidateRequest.Validate.outputs['request.hostName'] ]
+      ritmNumber: $[ stageDependencies.ValidateRequest.Validate.outputs['request.ritmNumber'] ]
       requestedForUpn: $[ stageDependencies.ValidateRequest.Validate.outputs['request.requestedForUpn'] ]
     jobs:
       - job: AssignUser
         pool:
           vmImage: windows-latest
         steps:
+          # "Rerun failed stages" after an Assign failure reruns only this
+          # stage, so the VM the failure stage deallocated is started here.
+          # The assignment step below then waits for it to report Available.
+          - task: AzureCLI@2
+            displayName: Start the VM if it is stopped
+            env:
+              SUBSCRIPTION_ID: $(AVD_SUBSCRIPTION_ID)
+              RESOURCE_GROUP: $(AVD_SESSION_HOST_RESOURCE_GROUP)
+              VM_NAME: $(hostName)
+              RITM_NUMBER: $(ritmNumber)
+              REQUESTED_FOR_UPN: $(requestedForUpn)
+            inputs:
+              azureSubscription: $(AVD_DEPLOYMENT_SERVICE_CONNECTION)
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                & 'scripts/Set-AvdSessionHostPowerState.ps1' `
+                  -SubscriptionId $env:SUBSCRIPTION_ID `
+                  -ResourceGroupName $env:RESOURCE_GROUP `
+                  -VmName $env:VM_NAME `
+                  -RitmNumber $env:RITM_NUMBER `
+                  -RequestedForUpn $env:REQUESTED_FOR_UPN `
+                  -State Running
           # Runs before the host is bound, so the user's group-based access
           # exists by the time the desktop is theirs. Skipped when
           # AVD_ACCESS_GROUP_ID is empty or undefined. The connection's
@@ -322,7 +401,8 @@ stages:
                   -VmName $env:VM_NAME `
                   -RequestedForUpn $env:REQUESTED_FOR_UPN `
                   -SelfDeallocateRoleId $env:SELF_DEALLOCATE_ROLE_ID `
-                  -UserAccessMode $env:USER_ACCESS_MODE
+                  -UserAccessMode $env:USER_ACCESS_MODE `
+                  -AvailableTimeoutMinutes 20
 
   - ${{ if ne(parameters.ritmSysId, '') }}:
       - stage: NotifyReady
@@ -371,7 +451,7 @@ stages:
                       -Message "AVD session host $($env:HOST_NAME) passed all readiness gates and was assigned to $($env:REQUESTED_FOR_UPN). Build $(Build.BuildId)."
 
   - stage: OnFailure
-    displayName: Preserve failed VM, drain it, and notify
+    displayName: Preserve failed VM, drain and deallocate it, and notify
     dependsOn:
       - ValidateRequest
       - Provision
@@ -379,24 +459,64 @@ stages:
       - Assign
       - ${{ if ne(parameters.ritmSysId, '') }}:
           - NotifyReady
-    condition: failed()
+    # canceled() covers a run someone cancelled and a job that timed out, so
+    # neither leaves a running VM behind.
+    condition: or(failed(), canceled())
     variables:
       hostName: $[ stageDependencies.ValidateRequest.Validate.outputs['request.hostName'] ]
+      ritmNumber: $[ stageDependencies.ValidateRequest.Validate.outputs['request.ritmNumber'] ]
+      requestedForUpn: $[ stageDependencies.ValidateRequest.Validate.outputs['request.requestedForUpn'] ]
     jobs:
       - job: DrainAndNotify
         pool:
           vmImage: windows-latest
         steps:
           # hostName is empty when validation failed: nothing was built.
+          # always() so the steps also run in a cancelled run, where
+          # succeeded() is false. Both scripts act only on a VM tagged with
+          # this RITM and user, never on another request's desktop.
+          # A failed build never reaches the Assign stage that grants the
+          # self-deallocate role, so the pipeline powers the VM off itself.
+          # Deallocated keeps the VM, disk, and registration; start it to
+          # troubleshoot. A rerun starts it again. This runs before the drain:
+          # after a cancel it waits for the deployment still running in Azure,
+          # whose AVD agent install may register the host only at the end.
+          - task: AzureCLI@2
+            displayName: Deallocate the failed VM
+            condition: and(always(), ne(variables.hostName, ''))
+            continueOnError: true
+            env:
+              SUBSCRIPTION_ID: $(AVD_SUBSCRIPTION_ID)
+              RESOURCE_GROUP: $(AVD_SESSION_HOST_RESOURCE_GROUP)
+              VM_NAME: $(hostName)
+              RITM_NUMBER: $(ritmNumber)
+              REQUESTED_FOR_UPN: $(requestedForUpn)
+            inputs:
+              azureSubscription: $(AVD_DEPLOYMENT_SERVICE_CONNECTION)
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                & 'scripts/Set-AvdSessionHostPowerState.ps1' `
+                  -SubscriptionId $env:SUBSCRIPTION_ID `
+                  -ResourceGroupName $env:RESOURCE_GROUP `
+                  -VmName $env:VM_NAME `
+                  -RitmNumber $env:RITM_NUMBER `
+                  -RequestedForUpn $env:REQUESTED_FOR_UPN `
+                  -State Deallocated
+          # After the deallocate, so a registration made by a deployment that
+          # was still running when the run was cancelled is drained too.
           - task: AzureCLI@2
             displayName: Place any registered session host in drain mode
-            condition: and(succeeded(), ne(variables.hostName, ''))
+            condition: and(always(), ne(variables.hostName, ''))
             continueOnError: true
             env:
               SUBSCRIPTION_ID: $(AVD_SUBSCRIPTION_ID)
               PLATFORM_RESOURCE_GROUP: $(AVD_PLATFORM_RESOURCE_GROUP)
               HOST_POOL_NAME: $(AVD_HOST_POOL_NAME)
+              SESSION_HOST_RESOURCE_GROUP: $(AVD_SESSION_HOST_RESOURCE_GROUP)
               VM_NAME: $(hostName)
+              RITM_NUMBER: $(ritmNumber)
+              REQUESTED_FOR_UPN: $(requestedForUpn)
             inputs:
               azureSubscription: $(AVD_ASSIGNMENT_SERVICE_CONNECTION)
               scriptType: pscore
@@ -406,13 +526,17 @@ stages:
                   -SubscriptionId $env:SUBSCRIPTION_ID `
                   -PlatformResourceGroupName $env:PLATFORM_RESOURCE_GROUP `
                   -HostPoolName $env:HOST_POOL_NAME `
-                  -VmName $env:VM_NAME
+                  -VmName $env:VM_NAME `
+                  -SessionHostResourceGroupName $env:SESSION_HOST_RESOURCE_GROUP `
+                  -RitmNumber $env:RITM_NUMBER `
+                  -RequestedForUpn $env:REQUESTED_FOR_UPN
           - ${{ if ne(parameters.ritmSysId, '') }}:
               # Uses the raw parameter so ServiceNow is told about failures that
               # happen before validation publishes its outputs. The callback
               # script enforces the sys_id format itself.
               - task: PowerShell@2
                 displayName: Write failure status to ServiceNow
+                condition: always()
                 continueOnError: true
                 env:
                   SN_INSTANCE_URL: $(SN_INSTANCE_URL)
@@ -440,4 +564,4 @@ stages:
                       -HostName $env:HOST_NAME `
                       -StatusField $env:STATUS_FIELD `
                       -HostNameField $env:HOST_NAME_FIELD `
-                      -Message "AVD build failed or could not update its ready status. The VM was preserved and drain mode was requested. Review $($env:BUILD_URL)."
+                      -Message "AVD build failed or could not update its ready status. The VM was preserved, drain mode was requested, and the VM was deallocated. Review $($env:BUILD_URL)."

@@ -11,6 +11,11 @@
     investigation; nothing is deleted. When no registration exists the script
     reports that and changes nothing.
 
+    The VM must carry this request's RITM and RequestedFor tags. A run that
+    failed because the host name already belongs to another request must
+    never drain that other person's desktop, so a VM with other tags, or no
+    VM at all, is reported and left alone.
+
     With -WhatIf, the lookup runs and the drain change is only reported.
 
 .PARAMETER SubscriptionId
@@ -25,19 +30,56 @@
 .PARAMETER VmName
     Session-host name, AVD followed by 1-12 digits.
 
+.PARAMETER SessionHostResourceGroupName
+    Resource group holding the VM, whose tags prove ownership.
+
+.PARAMETER RitmNumber
+    RITM the VM must be tagged with.
+
+.PARAMETER RequestedForUpn
+    Requested-for UPN the VM must be tagged with.
+
 .EXAMPLE
-    ./Set-AvdDrainMode.ps1 -SubscriptionId $sub -PlatformResourceGroupName rg-avd -HostPoolName vdpool-prod -VmName AVD0012345 -WhatIf
+    ./Set-AvdDrainMode.ps1 -SubscriptionId $sub -PlatformResourceGroupName rg-avd -HostPoolName vdpool-prod -VmName AVD0012345 -SessionHostResourceGroupName rg-avd-hosts -RitmNumber RITM0012345 -RequestedForUpn user@contoso.com -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
 param(
     [Parameter(Mandatory)][string]$SubscriptionId,
     [Parameter(Mandatory)][string]$PlatformResourceGroupName,
     [Parameter(Mandatory)][string]$HostPoolName,
-    [Parameter(Mandatory)][ValidatePattern('\AAVD[0-9]{1,12}\z')][string]$VmName
+    [Parameter(Mandatory)][ValidatePattern('\AAVD[0-9]{1,12}\z')][string]$VmName,
+    [Parameter(Mandatory)][string]$SessionHostResourceGroupName,
+    [Parameter(Mandatory)][string]$RitmNumber,
+    [Parameter(Mandatory)][string]$RequestedForUpn
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+
+$vmRaw = & az vm list --resource-group $SessionHostResourceGroupName --subscription $SubscriptionId --only-show-errors --output json 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "Unable to read the VMs in '$SessionHostResourceGroupName', so ownership of '$VmName' cannot be proven; drain mode was not changed: $($vmRaw -join [Environment]::NewLine)"
+    return
+}
+$vm = @(($vmRaw -join [Environment]::NewLine) | ConvertFrom-Json -Depth 100) | Where-Object name -CEQ $VmName | Select-Object -First 1
+if (-not $vm) {
+    Write-Output "No VM named '$VmName' exists in '$SessionHostResourceGroupName'; drain mode was not changed."
+    return
+}
+function Get-TagValue {
+    param($Resource, [Parameter(Mandatory)][string]$Name)
+    $tagsProperty = $Resource.PSObject.Properties['tags']
+    if (-not $tagsProperty -or -not $tagsProperty.Value) { return '' }
+    $tag = $tagsProperty.Value.PSObject.Properties | Where-Object Name -IEQ $Name | Select-Object -First 1
+    if ($tag) { return [string]$tag.Value }
+    return ''
+}
+$taggedRitm = Get-TagValue -Resource $vm -Name 'RITM'
+$taggedUser = Get-TagValue -Resource $vm -Name 'RequestedFor'
+if ($taggedRitm -cne $RitmNumber -or $taggedUser -ine $RequestedForUpn) {
+    Write-Warning "VM '$VmName' belongs to RITM '$taggedRitm' for '$taggedUser', not to $RitmNumber for '$RequestedForUpn'; drain mode was not changed."
+    return
+}
 
 $hostPoolId = "/subscriptions/$SubscriptionId/resourceGroups/$PlatformResourceGroupName/providers/Microsoft.DesktopVirtualization/hostPools/$HostPoolName"
 $raw = & az rest --method GET --url "https://management.azure.com$hostPoolId/sessionHosts?api-version=2024-04-03" --only-show-errors --output json 2>&1

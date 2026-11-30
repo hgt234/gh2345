@@ -578,7 +578,11 @@ Run in this order, using a test RITM number and a licensed test user:
      accepted".
 6. **Failure path**: queue with a disabled or nonexistent test UPN. The build
    should fail in Provision before any VM is created.
-7. **ServiceNow mode** (when live): queue from a test RITM; confirm the RITM
+7. **Failure and rerun**: cancel a test build during Readiness. Confirm the
+   OnFailure stage ran, the session host is in drain mode, and the VM is
+   deallocated. Queue a new run with the same RITM and confirm it starts the
+   VM, completes, and lifts drain mode.
+8. **ServiceNow mode** (when live): queue from a test RITM; confirm the RITM
    moves through In Progress to Ready with the hostname written back.
 
 ## 13. Adding a workload later

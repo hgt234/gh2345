@@ -22,6 +22,12 @@
     Incremental mode so existing resources are never removed. The network,
     host pool, application group, and workspace are referenced, never created.
 
+    Reruns: converging an existing VM prints a resume summary. Extensions that
+    succeeded are not run again; an extension that failed or never finished
+    gets a new forceUpdateTag so it runs again. The VM must be running for an
+    extension to run, so the pipeline starts a stopped VM first
+    (Set-AvdSessionHostPowerState.ps1).
+
     With -WhatIf, every read-only step runs, the what-if report is produced,
     and the token renewal and deployment are skipped.
 
@@ -253,6 +259,48 @@ if ($existingVm) {
         $effectiveOsDiskSizeGB = $existingSize
     }
 }
+
+# A rerun finishes what an earlier run left undone. An extension runs again
+# only when its settings or forceUpdateTag change, so an extension that
+# failed (a resize that hit a restart, an agent install that timed out) would
+# otherwise stay failed forever. Each succeeded extension keeps its current
+# tag, so it is not run again; each one that did not succeed gets a new tag.
+# A missing extension is simply created. The template parameter names map to
+# the extension names below.
+# https://learn.microsoft.com/azure/templates/microsoft.compute/virtualmachines/extensions
+$extensionTagParameters = [ordered]@{
+    ExtendOsVolume = 'extendOsVolumeForceUpdateTag'
+    AADLoginForWindows = 'entraJoinForceUpdateTag'
+    MicrosoftPowershellDSC = 'avdRegistrationForceUpdateTag'
+}
+$extensionForceUpdateTags = @{}
+foreach ($parameterName in $extensionTagParameters.Values) { $extensionForceUpdateTags[$parameterName] = '' }
+if ($existingVm) {
+    $rerunTag = "rerun-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
+    $extensions = @(Invoke-AzCliJson -ArgumentList @(
+            'vm', 'extension', 'list', '--resource-group', $ResourceGroupName,
+            '--vm-name', $VmName, '--subscription', $SubscriptionId
+        ))
+    foreach ($entry in $extensionTagParameters.GetEnumerator()) {
+        $extension = $extensions | Where-Object name -IEQ $entry.Key | Select-Object -First 1
+        if (-not $extension) {
+            Write-Output "Resume: extension '$($entry.Key)' is not installed yet and will be installed."
+            continue
+        }
+        $stateProperty = $extension.PSObject.Properties['provisioningState']
+        $state = if ($stateProperty -and $stateProperty.Value) { [string]$stateProperty.Value } else { 'Unknown' }
+        $tagProperty = $extension.PSObject.Properties['forceUpdateTag']
+        $currentTag = if ($tagProperty -and $tagProperty.Value) { [string]$tagProperty.Value } else { '' }
+        if ($state -ieq 'Succeeded') {
+            $extensionForceUpdateTags[$entry.Value] = $currentTag
+            Write-Output "Resume: extension '$($entry.Key)' succeeded earlier and is not run again."
+        }
+        else {
+            $extensionForceUpdateTags[$entry.Value] = $rerunTag
+            Write-Output "Resume: extension '$($entry.Key)' is '$state' and will run again."
+        }
+    }
+}
 if ($OsDiskPerformanceTier -and (Test-TierBelowBaseline -Tier $OsDiskPerformanceTier -SizeGB $effectiveOsDiskSizeGB)) {
     throw "OsDiskPerformanceTier '$OsDiskPerformanceTier' is below the $(Get-PremiumBaselineTier -SizeGB $effectiveOsDiskSizeGB) baseline of a $effectiveOsDiskSizeGB GiB disk. Use the baseline or a higher tier."
 }
@@ -359,6 +407,9 @@ try {
             osDiskSku = @{ value = $OsDiskSku }
             osDiskSizeGB = @{ value = $effectiveOsDiskSizeGB }
         }
+    }
+    foreach ($parameterName in $extensionForceUpdateTags.Keys) {
+        $parameters.parameters[$parameterName] = @{ value = [string]$extensionForceUpdateTags[$parameterName] }
     }
     # The temporary parameter file and the what-if report are local working
     # files, not changes to Azure. They are exempt from -WhatIf and -Confirm:
