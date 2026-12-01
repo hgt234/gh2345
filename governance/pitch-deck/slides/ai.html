@@ -1,0 +1,20 @@
+<section id="ai">
+<p class="kicker">Commitments</p>
+<h2 class="title">AI drafts the package. A packager owns it.</h2>
+<!-- lanes 0 and 210 (190 tall) · b1 200,30,330,130 · warn 578,30,1086,130 · b2..b5 at top 240, lefts 200/578/956/1334, 330x130 -->
+<div class="host" style="height:400px">
+<div class="lane" style="top:0;height:190px"><p class="ln">AI skill</p></div>
+<div class="lane alt" style="top:210px;height:190px"><p class="ln">Packager</p></div>
+<div class="node tint" style="left:200px;top:30px;width:330px;height:130px"><p class="nt">Drafts install and uninstall script, detection, Intune settings</p></div>
+<div class="node warn" style="left:578px;top:30px;width:1086px;height:130px"><p class="nb">Work account only, within approved data input rules: no licence keys, credentials or personal data.</p></div>
+<div class="node" style="left:200px;top:240px;width:330px;height:130px"><p class="nt">Checks switches against vendor documentation</p></div>
+<div class="node" style="left:578px;top:240px;width:330px;height:130px"><p class="nt">Tests install, uninstall and upgrade as SYSTEM and in Intune</p></div>
+<div class="node" style="left:956px;top:240px;width:330px;height:130px"><p class="nt">Second packager reviews every package</p></div>
+<div class="node go" style="left:1334px;top:240px;width:330px;height:130px"><p class="nt">Merged into the package repo</p></div>
+<x-connector x1="365" y1="160" x2="365" y2="240"></x-connector>
+<x-connector x1="530" y1="305" x2="578" y2="305"></x-connector>
+<x-connector x1="908" y1="305" x2="956" y2="305"></x-connector>
+<x-connector x1="1286" y1="305" x2="1334" y2="305"></x-connector>
+</div>
+<aside>The AI skill is how we get volume. It produces the first draft of the script, detection and Intune settings. A packager reviews it against vendor documentation, leads any complex installer, tests it on a clean VM and in Intune, and a second packager reviews it before it is merged. The skill runs on the company work account and follows the approved data input rules, so internal hostnames are fine. Over time we will add more automation on the Intune side.</aside>
+</section>

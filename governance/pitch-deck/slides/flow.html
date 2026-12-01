@@ -1,0 +1,43 @@
+<section id="flow">
+<p class="kicker">How</p>
+<h2 class="title">Ten steps, four owners, two business gates</h2>
+<!-- nodes 200x90: 1 232,25 · 2 232,175 · 3 232,325 · 4 476,325 · 5 720,325 · 6 964,325 · 7 964,25 · 8 (decision) 1208,325 · 9 1208,475 · 10 1452,325 -->
+<div class="host" style="height:590px">
+<div style="position:absolute;left:0;top:0;width:1664px;height:590px;display:flex;flex-direction:column;gap:10px">
+<div class="lane" style="position:static"><p class="ln">Business app owner</p><p class="lab" style="position:static;align-self:flex-start;margin:24px 0 0 408px;width:340px;text-align:center">UAT fail: back to step 4</p></div>
+<div class="lane alt" style="position:static"><p class="ln">Approver (TBD)</p></div>
+<div class="lane" style="position:static"><p class="ln">EUC packaging</p></div>
+<div class="lane alt" style="position:static"><p class="ln">Change board</p></div>
+</div>
+<div class="node" style="left:232px;top:25px;width:200px;height:90px"><p class="nt"><b>1</b> · Raise<br>request</p></div>
+<div class="node gate" style="left:232px;top:175px;width:200px;height:90px"><p class="nt"><b>2</b> · Approve<br>request</p></div>
+<div class="node" style="left:232px;top:325px;width:200px;height:90px"><p class="nt"><b>3</b> · Triage,<br>stage VM</p></div>
+<div class="node" style="left:476px;top:325px;width:200px;height:90px"><p class="nt"><b>4</b> · AI draft<br>and review</p></div>
+<div class="node" style="left:720px;top:325px;width:200px;height:90px"><p class="nt"><b>5</b> · Test as<br>SYSTEM</p></div>
+<div class="node" style="left:964px;top:325px;width:200px;height:90px"><p class="nt"><b>6</b> · Test in<br>Intune group</p></div>
+<div class="node gate" style="left:964px;top:25px;width:200px;height:90px"><p class="nt"><b>7</b> · UAT and<br>sign-off</p></div>
+<div class="node" style="left:1208px;top:325px;width:200px;height:90px;border-radius:45px"><p class="nt"><b>8</b> · Change<br>required?</p></div>
+<div class="node" style="left:1208px;top:475px;width:200px;height:90px"><p class="nt"><b>9</b> · Change<br>approval</p></div>
+<div class="node go" style="left:1452px;top:325px;width:200px;height:90px"><p class="nt"><b>10</b> · Release<br>to production</p></div>
+<x-connector x1="332" y1="115" x2="332" y2="175"></x-connector>
+<x-connector x1="332" y1="265" x2="332" y2="325"></x-connector>
+<x-connector x1="432" y1="370" x2="476" y2="370"></x-connector>
+<x-connector x1="676" y1="370" x2="720" y2="370"></x-connector>
+<x-connector x1="920" y1="370" x2="964" y2="370"></x-connector>
+<x-connector x1="1064" y1="325" x2="1064" y2="115"></x-connector>
+<x-connector x1="1164" y1="70" x2="1308" y2="325" route="hv"></x-connector>
+<x-connector x1="1308" y1="415" x2="1308" y2="475"></x-connector>
+<x-connector x1="1408" y1="370" x2="1452" y2="370"></x-connector>
+<x-connector x1="1408" y1="520" x2="1552" y2="415" route="hv"></x-connector>
+<x-connector x1="964" y1="70" x2="576" y2="325" route="hv" style="border-style:dashed;color:#8A93A3"></x-connector>
+<p class="lab" style="left:1320px;top:428px;width:60px">Yes</p>
+<p class="lab" style="left:1410px;top:380px;width:40px;text-align:center">No</p>
+</div>
+<div class="legend">
+<div class="lg"><div class="sw g"></div><p class="lgt">Gate owned by the business</p></div>
+<div class="lg"><div class="sw" style="border-radius:12px"></div><p class="lgt">Decision: not every app goes to change</p></div>
+<div class="lg"><div class="sw b"></div><p class="lgt">Release to production</p></div>
+<div class="lg"><div class="sw d"></div><p class="lgt">Rework loop</p></div>
+</div>
+<aside>Work only enters through an approved ServiceNow request, so the packaging team never sees unapproved work. Missing information goes back to the requestor and the SLA clock pauses. EUC triages, stages a clean VM with the PSADT 4.x template, lets the AI skill draft the package, then reviews and tests it locally and in an Intune test group. The business owner runs UAT and signs off in writing. The amber boxes are the two gates the business owns. Not every app goes to change: step 8 asks whether the deployment requires a change record. If yes it goes to the change board; if no it goes straight to release. Any failed test or packaging defect found in UAT goes back to step 4.</aside>
+</section>

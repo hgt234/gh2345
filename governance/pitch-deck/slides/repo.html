@@ -1,0 +1,32 @@
+<section id="repo" class="dark">
+<p class="kicker">Commitments</p>
+<h2 class="title">The code is the documentation</h2>
+<!-- repo 0,0,800,440 · filer 960,0,704,440 · link y=220 from 800 to 960 -->
+<div class="host" style="height:440px">
+<div class="rc" style="left:0;top:0;width:800px;height:440px">
+<p class="rch">Package repo</p>
+<p class="rpath">apps/&lt;Vendor&gt;/&lt;App&gt;/&lt;Version&gt;/</p>
+<div class="rgrid">
+<div class="rchip"><p class="rct">Install script</p></div>
+<div class="rchip"><p class="rct">Detection logic</p></div>
+<div class="rchip"><p class="rct">Intune settings</p></div>
+<div class="rchip"><p class="rct">AI output</p></div>
+<div class="rchip"><p class="rct">Test results</p></div>
+<div class="rchip"><p class="rct">README</p></div>
+</div>
+</div>
+<div class="rc" style="left:960px;top:0;width:704px;height:440px">
+<p class="rch">Filer</p>
+<p class="rpath">\\XYZ\AppSource\&lt;Vendor&gt;\&lt;App&gt;\&lt;Version&gt;\</p>
+<div class="rgrid one">
+<div class="rchip"><p class="rct">Source: installers</p></div>
+<div class="rchip"><p class="rct">IntuneWin: Intune content</p></div>
+</div>
+<p class="rnote">Binaries stay here. Never in the repo.</p>
+</div>
+<x-connector x1="800" y1="220" x2="960" y2="220" head="both"></x-connector>
+<p class="rlab" style="left:800px;top:170px;width:160px">same path</p>
+</div>
+<p class="lead after">Next: repo metadata drives more of the Intune setup.</p>
+<aside>Our documentation is the package itself. Anyone can open the app’s folder and see exactly how it installs, how Intune detects it, what the AI produced and how it was tested. The script is Invoke-AppDeployToolkit.ps1, with Detection.ps1, app.json and a docs folder holding the AI output and test results. Binaries stay on the filer in a matching path.</aside>
+</section>
