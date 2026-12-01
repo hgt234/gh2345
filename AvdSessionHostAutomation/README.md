@@ -141,7 +141,9 @@ Details and rationale in section 8 of
 │   ├── avd-prod-servicenow.variables.example.yml
 │   └── avd-prod-workload.variables.example.yml
 ├── docs/
+│   ├── BUILD-PROCESS.md                  how the build works, scripts, IaC practices
 │   ├── DEPLOYMENT-GUIDE.md               Azure DevOps setup, pipelines, acceptance
+│   ├── L2-BUILD-PLAYBOOK.md              manual builds from ServiceNow requests (L2)
 │   └── SERVICE-ACCOUNTS-AND-PERMISSIONS.md   the full access request
 ├── examples/
 │   └── Invoke-AvdDryRun.example.ps1    ARM what-if dry run from your own session (copy, fill, run)
@@ -168,7 +170,7 @@ Details and rationale in section 8 of
 ├── servicenow/
 │   ├── Queue-AvdPipeline.js            Flow Designer Action script
 │   └── README.md                       request/callback contract
-├── technician/                         manual build launcher (PowerShell 5.1)
+├── technician/                         manual build launcher (PowerShell 7; also runs on 5.1)
 │   ├── PSScriptAnalyzerSettings.psd1
 │   ├── Start-AvdBuild.ps1
 │   └── Start-AvdBuild.settings.example.json
@@ -191,9 +193,14 @@ are in
 
 ## Technician: start a build
 
+L2 technicians follow [docs/L2-BUILD-PLAYBOOK.md](docs/L2-BUILD-PLAYBOOK.md):
+request checks, the run, RITM notes, and what to do for each error. How the
+build works end to end, and the IaC practices it follows, are in
+[docs/BUILD-PROCESS.md](docs/BUILD-PROCESS.md).
+
 Needs **Queue builds** on the pipeline. Either use the Run pipeline panel
 (select the workload, enter the RITM number and requested-for UPN), or from
-`technician/` in Windows PowerShell 5.1:
+`technician/` in PowerShell 7:
 
 ```powershell
 az login

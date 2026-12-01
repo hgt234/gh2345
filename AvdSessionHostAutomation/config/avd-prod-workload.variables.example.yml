@@ -25,9 +25,9 @@ variables:
   AVD_OS_DISK_SKU: StandardSSD_LRS
   AVD_OS_DISK_SIZE_GB: '256'
   # Premium_LRS only: a performance tier above the size's baseline, for
-  # example P30 (5,000 IOPS, 200 MB/s) for developer workloads. Billed at the
-  # tier's price. '' or undefined keeps the baseline. See DEPLOYMENT-GUIDE.md,
-  # "Choosing OS disk performance".
+  # example P30 (5,000 IOPS, 200 MB/s). Billed at the tier's price. A tier
+  # above P15 needs metric evidence and spend approval first. '' or undefined
+  # keeps the baseline. See DEPLOYMENT-GUIDE.md, "Choosing OS disk performance".
   AVD_OS_DISK_PERFORMANCE_TIER: ''
   # Gallery or Marketplace. The two gallery values are ignored for Marketplace.
   AVD_IMAGE_SOURCE_TYPE: Gallery

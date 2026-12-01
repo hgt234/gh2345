@@ -41,7 +41,7 @@ Not built as pipelines, on purpose:
 |---|---|---|
 | Deploy custom roles (`infra/access.bicep`) | Elevated administrator, once per workload, from a workstation or Cloud Shell (step 4.3). Not needed with group-based user access and self-deallocate off | Creating role definitions needs rights the shared Contributor connection does not have, and a standing elevated connection for a once-a-year task is more risk than value |
 | Start VM on Connect role and host-pool setting | One-time administrator action (step 6) | Single assignment, never repeated |
-| Decommission or teardown | Separate, human-approved process | Deleting resources is excluded from this solution by design |
+| Decommission | Separate usage-gated process: 30 days unused triggers an email to the user and manager; 7 days with no use after that, the desktop is decommissioned automatically | Deleting resources is kept out of the build pipeline and its identities |
 
 Candidates to add later, only if the need appears:
 
@@ -288,11 +288,34 @@ allows 6,050 IOPS and 170 MB/s, which is below P30's 200 MB/s. The OS disk
 uses ReadWrite host caching, so repeated reads of the same files are served
 from the host cache rather than the disk.
 
-**Recommendation for developer workloads.** Windows developers working in VS
-Code who compile and debug read and write many small files: sources, package
-caches, and build output. That load is limited by IOPS and latency more than
-by throughput.
+**Approval above the P15 baseline.** The default is `StandardSSD_LRS`
+(E15). `Premium_LRS` at its P15 baseline is the step up. Any tier above the
+P15 baseline (P20, P30, P40) raises the disk's monthly cost two to seven
+times, so it needs evidence from metrics and spend approval before it is set
+for a workload or a single desktop. Submit:
+- two weeks of these Azure Monitor metrics from desktops on the P15
+  baseline, covering normal working days:
+  - **OS Disk IOPS Consumed Percentage**
+  - **OS Disk Bandwidth Consumed Percentage**
+  - **OS Disk Latency**
+  - **OS Disk Used Burst IO Credits Percentage**
+- what the users were doing when the disk was the limit, for example builds
+  or package restores;
+- the requested tier, the number of desktops, and the monthly cost
+  difference from the table above.
 
+The evidence supports a higher tier when IOPS or bandwidth consumption sits
+near 100%, or burst credits run out, during normal work. Check the VM size's
+limits before raising the tier: a tier the VM size cannot use costs more and
+gives nothing.
+
+**Developer performance on the Citrix systems.** The slowdowns developers
+report on the current Citrix-managed systems trace to FSLogix and other
+platform bottlenecks, not to OS disk performance. They are not evidence for
+a higher disk tier on these desktops. Measure these desktops on their own.
+
+For reference, what the tiers above P15 add for build workloads, which are
+limited by IOPS and latency more than by throughput:
 - **P15 (Premium, baseline)** already bursts to 3,500 IOPS. The credits last
   about 30 minutes at full rate and refill in under a day, which covers
   short builds.
@@ -302,17 +325,6 @@ by throughput.
 - **P30** is the first tier whose sustained rate (5,000 IOPS, 200 MB/s) is
   above the burst ceiling. Long or back-to-back builds never drop to a
   throttled baseline.
-
-Start the developer workloads on `Premium_LRS` with `P30`, then measure for
-two weeks with the VM's Azure Monitor metrics:
-- **OS Disk IOPS Consumed Percentage**
-- **OS Disk Bandwidth Consumed Percentage**
-- **OS Disk Latency**
-- **OS Disk Used Burst IO Credits Percentage**
-
-If consumption stays well below 100% during builds, move the workload to
-`P20` or the P15 baseline. If it sits near 100%, check the VM size's limits
-before raising the tier further.
 
 Separately from the disk, Windows 11's
 [Dev Drive](https://learn.microsoft.com/windows/dev-drive/) targets build
@@ -435,9 +447,10 @@ in both `default:` and `values:` with your real workload names:
       - engineering
 ```
 
-ServiceNow does not send `workload`, so the `default` is the workload every
-ServiceNow-queued build uses. Each listed name needs its variable group from
-step 5.
+ServiceNow does not currently send `workload`, so for now the `default` is
+the workload every ServiceNow-queued build uses. ServiceNow will send
+`workload` in the future, and each request will then select its own workload.
+Each listed name needs its variable group from step 5.
 
 ## 8. Create the two pipeline definitions
 
@@ -523,9 +536,13 @@ requires them to be outside Contributors, or denied elsewhere.
    `technician/Start-AvdBuild.settings.json` and fill in `organization`,
    `project`, `pipelineId` (from step 8.1), and `branch` (`main`). The real
    file is git-ignored; distribute it with the script, not through the repo.
-2. Technicians run it from Windows PowerShell 5.1 after `az login`; see the
+2. Technicians run it from PowerShell 7 after `az login`; see the
    main README. The Run pipeline panel works too, but it has no
    duplicate-RITM check.
+3. Give the technicians group **Read** on this repository, so they can
+   download the `technician` folder, and **Reader** on each workload's host
+   pool, so they can check for an existing desktop before a build. The
+   steps they follow are in [L2-BUILD-PLAYBOOK.md](L2-BUILD-PLAYBOOK.md).
 
 ## 12. First-build acceptance
 
