@@ -174,10 +174,12 @@ its OS disk and NIC), and the tag writes. In addition the identity needs:
    still runs and leaves those grants orphaned, with a warning.
 4. **Key Vault Secrets User** on the vault named in
    `AVD_RECLAIM_KEY_VAULT_NAME`, in SMTP mail mode only.
-5. **ServiceNow** (when enabled): the integration user also needs write on
-   the CMDB CI field named in `SN_CMDB_RETIRED_FIELD` (default
-   `install_status`) in `SN_CMDB_TABLE`, and read on that table and on
-   `sc_req_item` by number.
+5. **ServiceNow**, only once `AVD_RECLAIM_SERVICENOW_ENABLED` is turned on
+   (not needed while ServiceNow retirement is off). The integration user also
+   needs:
+   - write on the CMDB CI field named in `SN_CMDB_RETIRED_FIELD` (default
+     `install_status`) in `SN_CMDB_TABLE`;
+   - read on that table, and on `sc_req_item` by number.
 
 **What this model costs in safety, stated for the approvers:** Contributor
 can modify or delete anything in the subscription, including the host pools

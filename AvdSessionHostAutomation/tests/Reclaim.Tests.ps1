@@ -785,6 +785,28 @@ Describe 'Remove-AvdReclaimedSessionHost' {
             $script:decomArguments.ServiceNowInstanceUrl = 'https://example.service-now.com'
             $script:decomArguments.ServiceNowClientId = 'id'
             $script:decomArguments.ServiceNowClientSecret = 'secret'
+            $script:decomArguments.ServiceNowEnabled = 'true'
+        }
+
+        It 'makes no ServiceNow call when the retirement switch is off, even with ServiceNow configured' -TestCases @(
+            @{ Switch = 'false' }, @{ Switch = '$(AVD_RECLAIM_SERVICENOW_ENABLED)' }, @{ Switch = '' }
+        ) {
+            $script:decomArguments.ServiceNowEnabled = $Switch
+            & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments | Out-Null
+            $global:ReclaimsnCalls.Count | Should -Be 0
+            $result = (Get-Content -LiteralPath $script:decomArguments.ResultPath -Raw | ConvertFrom-Json).results[0]
+            $result.outcome | Should -Be 'Done' -Because $result.detail
+            $step = $result.steps | Where-Object step -EQ 'RetireCmdbCi'
+            $step.outcome | Should -Be 'Skipped'
+            $step.detail | Should -Match 'AVD_RECLAIM_SERVICENOW_ENABLED'
+            @($result.steps | Where-Object step -EQ 'RitmWorkNote').Count | Should -Be 0
+            @(Get-Call DELETE 'virtualMachines/AVD001\?').Count | Should -Be 1
+        }
+
+        It 'stops before touching any host when the switch is on but ServiceNow is not configured' {
+            $script:decomArguments.ServiceNowInstanceUrl = '$(SN_INSTANCE_URL)'
+            { & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments } | Should -Throw '*AVD_RECLAIM_SERVICENOW_ENABLED*'
+            @(Get-MutatingCall).Count | Should -Be 0
         }
 
         It 'retires the CMDB CI before deleting the VM and notes the RITM after' {
@@ -940,6 +962,13 @@ Describe 'Reclaim pipelines' {
                 $block | Should -Not -Match '\$\{\{'
             }
         }
+    }
+
+    It 'passes the ServiceNow retirement switch to the decommission step' {
+        $script:reclaimYaml | Should -Match ([regex]::Escape('SERVICENOW_ENABLED: $(AVD_RECLAIM_SERVICENOW_ENABLED)'))
+        $script:reclaimYaml | Should -Match "(?s)Remove-AvdReclaimedSessionHost\.ps1'.*?-ServiceNowEnabled \`$env:SERVICENOW_ENABLED"
+        $example = Get-Content -LiteralPath (Join-Path $script:repoRoot 'config/avd-prod-reclaim.variables.example.yml') -Raw
+        $example | Should -Match "(?m)^\s+AVD_RECLAIM_SERVICENOW_ENABLED: 'false'"
     }
 
     It 'passes the simulated date only through the guarded plan step' {

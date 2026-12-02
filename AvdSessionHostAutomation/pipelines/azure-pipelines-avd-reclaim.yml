@@ -44,8 +44,12 @@ parameters:
     displayName: Simulated run date, lab only (yyyy-MM-dd; leave empty)
     type: string
     default: ''
+  # Loads avd-prod-servicenow into the run. ServiceNow is only called when
+  # AVD_RECLAIM_SERVICENOW_ENABLED is also 'true' in avd-prod-reclaim: that
+  # variable is the on/off switch for retirement in ServiceNow, and it stays
+  # off until the ServiceNow side is ready. Undefined means off.
   - name: serviceNowEnabled
-    displayName: Update ServiceNow (CMDB CI and RITM work note)
+    displayName: Load the ServiceNow variable group (retirement also needs AVD_RECLAIM_SERVICENOW_ENABLED=true)
     type: boolean
     default: false
 
@@ -165,6 +169,7 @@ stages:
                   SELF_DEALLOCATE_ROLE_ID: $(AVD_SELF_DEALLOCATE_ROLE_ID)
                   DELETE_DEVICES: $(AVD_RECLAIM_DELETE_DEVICES)
                   MAX_DECOM: $(AVD_RECLAIM_MAX_DECOM_PER_RUN)
+                  SERVICENOW_ENABLED: $(AVD_RECLAIM_SERVICENOW_ENABLED)
                   SN_INSTANCE_URL: $(SN_INSTANCE_URL)
                   SN_CLIENT_ID: $(SN_CLIENT_ID)
                   SN_CLIENT_SECRET: $(SN_CLIENT_SECRET)
@@ -189,6 +194,7 @@ stages:
                       -SelfDeallocateRoleId $env:SELF_DEALLOCATE_ROLE_ID `
                       -DeleteDevices $env:DELETE_DEVICES `
                       -MaxDecomPerRun $env:MAX_DECOM `
+                      -ServiceNowEnabled $env:SERVICENOW_ENABLED `
                       -ServiceNowInstanceUrl $env:SN_INSTANCE_URL `
                       -ServiceNowClientId $env:SN_CLIENT_ID `
                       -ServiceNowClientSecret $env:SN_CLIENT_SECRET `

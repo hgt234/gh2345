@@ -154,9 +154,9 @@ the plan was written always wins. A VM that is running is skipped.
 | 4b | Remove the user from the workload access group | Host stops; retried next run |
 | 5 | Delete the Intune managed device (matched to the Entra device ID) | Host stops; retried next run |
 | 6 | Delete the Entra device | Host stops; retried next run |
-| 7 | Set the ServiceNow CMDB CI to Retired | Host stops; retried next run. No CI, or several with that name: warning, nothing changed |
+| 7 | Set the ServiceNow CMDB CI to Retired (only when `AVD_RECLAIM_SERVICENOW_ENABLED` is `true`) | Host stops; retried next run. No CI, or several with that name: warning, nothing changed |
 | 8 | Delete the VM. The OS disk and NIC go with it (`deleteOption=Delete`, set by the build) | Host stops; retried next run |
-| 9 | Work note on the original RITM | Warning |
+| 9 | Work note on the original RITM (same switch) | Warning |
 
 - **Steps 4a and 4b** run only when the user has no other desktop built by
   this automation anywhere in the subscription, so access shared across
@@ -167,6 +167,15 @@ the plan was written always wins. A VM that is running is skipped.
 - **Circuit breaker:** at most `AVD_RECLAIM_MAX_DECOM_PER_RUN` decommissions
   per workload per run. A fault in the usage signal cannot remove the whole
   estate in one day.
+- **ServiceNow switch:** steps 7 and 9 are off until
+  `AVD_RECLAIM_SERVICENOW_ENABLED` is `true` in `avd-prod-reclaim`. Off is
+  the default, and undefined counts as off. While it is off, the
+  decommission runs every other step and records "ServiceNow retirement is
+  turned off". The CMDB CI then has to be retired by hand, or left for the
+  ServiceNow team's own process. Turning it on also needs the pipeline's
+  `serviceNowEnabled` parameter, which loads the ServiceNow credentials.
+  With the switch on and no credentials loaded, the decommission step stops
+  before touching any host.
 - **Not covered:** VM backups in a Recovery Services vault are kept, and
   still cost money, after the VM is deleted. Stop protection separately if
   the desktops are backed up.
@@ -265,6 +274,7 @@ own group can define any of the same names to override them, except
 | `AVD_RECLAIM_BCC_EUC` | `false` | Blind-copy EUC on every notice |
 | `AVD_RECLAIM_SUPPORT_TEXT` | | Last sentence of every notice |
 | `AVD_RECLAIM_KEY_VAULT_NAME`, `AVD_RECLAIM_SMTP_*` | | SMTP mode. The vault holds secrets `avd-reclaim-smtp-username` and `avd-reclaim-smtp-password` |
+| `AVD_RECLAIM_SERVICENOW_ENABLED` | `false` | `true` turns on the ServiceNow retirement steps (7 and 9). Leave it off until ServiceNow is ready |
 | `SN_CMDB_TABLE`, `SN_CMDB_RETIRED_FIELD`, `SN_CMDB_RETIRED_VALUE` (ServiceNow group) | `cmdb_ci_computer`, `install_status`, `7` | CMDB retirement. Confirm the value for your instance in `sys_choice` |
 
 ## 14. Lab validation (2026-12-02)

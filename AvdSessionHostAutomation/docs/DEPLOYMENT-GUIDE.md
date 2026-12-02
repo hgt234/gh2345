@@ -714,10 +714,18 @@ What each item is for:
 2. In each `avd-prod-<workload>` group, add `AVD_RECLAIM_MODE` set to
    `Report`. **Do not** add `AVD_RECLAIM_ALLOW_DATE_OVERRIDE` to a
    production group; undefined means not allowed.
-3. ServiceNow (when live): add `SN_CMDB_TABLE`, `SN_CMDB_RETIRED_FIELD`, and
-   `SN_CMDB_RETIRED_VALUE` to `avd-prod-servicenow`. First confirm the
-   Retired value on your instance: query `sys_choice` with
-   `name=cmdb_ci^element=install_status`.
+3. **ServiceNow retirement switch.** Add
+   `AVD_RECLAIM_SERVICENOW_ENABLED` to `avd-prod-reclaim`, set to `false`.
+   Decommission then makes no ServiceNow calls, even after
+   `avd-prod-servicenow` exists for the build. Leave it off until the
+   ServiceNow team is ready to receive retirements. To turn it on later:
+   1. Add `SN_CMDB_TABLE`, `SN_CMDB_RETIRED_FIELD`, and
+      `SN_CMDB_RETIRED_VALUE` to `avd-prod-servicenow`. First confirm the
+      Retired value on your instance: query `sys_choice` with
+      `name=cmdb_ci^element=install_status`.
+   2. Do step 14.3, item 2.
+   3. Set the switch to `true`. To stop ServiceNow retirement again at any
+      time, set it back to `false`; nothing else needs to change.
 
 ### 14.3 Set the workload list in the reclaim YAML
 
@@ -727,7 +735,10 @@ What each item is for:
    parameter's `default:` list to every production workload. Scheduled runs
    use the defaults, so a workload missing here is never reclaimed.
 2. Set `serviceNowEnabled` to `default: true` once `avd-prod-servicenow`
-   exists.
+   exists. This only loads the group's credentials into the run.
+   ServiceNow is called only while `AVD_RECLAIM_SERVICENOW_ENABLED` is
+   `true` (14.2, item 3). With the parameter on and the switch off, nothing
+   is sent to ServiceNow.
 3. In `pipelines/azure-pipelines-avd-reclaim-exempt.yml`, set the
    `workload` parameter's `values:` list to the same workloads.
 
@@ -800,6 +811,10 @@ needs to change.
    - the user lost their grants and access group membership, if it was their
      only desktop;
    - the Entra (and Intune) records are gone;
-   - the CMDB CI is Retired and the RITM has a work note.
+   - with `AVD_RECLAIM_SERVICENOW_ENABLED` set to `true`, the CMDB CI is
+     Retired and the RITM has a work note;
+   - with it `false`, the run's `reclaim-decom.json` shows `RetireCmdbCi`
+     as Skipped with "ServiceNow retirement is turned off", and nothing
+     changed in ServiceNow.
 
    Then queue a second run and confirm it is a no-op.

@@ -69,6 +69,14 @@
 .PARAMETER MaxDecomPerRun
     Most decommissions per run. Default 10.
 
+.PARAMETER ServiceNowEnabled
+    'true' turns on the ServiceNow steps (retire the CMDB CI, note the RITM).
+    Anything else, including undefined, turns them off: the decommission then
+    skips them and records why. This is the switch
+    (AVD_RECLAIM_SERVICENOW_ENABLED) for keeping retirement out of ServiceNow
+    until the ServiceNow side is ready, independent of whether the ServiceNow
+    variable group exists for the build.
+
 .PARAMETER ServiceNowInstanceUrl
     ServiceNow instance URL. Empty skips the ServiceNow steps.
 
@@ -107,6 +115,7 @@ param(
     [string]$SelfDeallocateRoleId = '',
     [string]$DeleteDevices = 'true',
     [string]$MaxDecomPerRun = '10',
+    [string]$ServiceNowEnabled = 'false',
     [string]$ServiceNowInstanceUrl = '',
     [string]$ServiceNowClientId = '',
     [string]$ServiceNowClientSecret = '',
@@ -147,6 +156,11 @@ if ($capText -and (-not [int]::TryParse($capText, [ref]$maxDecom) -or $maxDecom 
     throw "MaxDecomPerRun '$capText' must be a whole number from 0 to 500."
 }
 $ServiceNowInstanceUrl = (ConvertFrom-AdoMacro $ServiceNowInstanceUrl).TrimEnd('/')
+$serviceNowOn = (ConvertFrom-AdoMacro $ServiceNowEnabled) -ieq 'true'
+if ($serviceNowOn -and -not $ServiceNowInstanceUrl) {
+    throw 'ServiceNow retirement is turned on (AVD_RECLAIM_SERVICENOW_ENABLED is true), but no ServiceNow instance is configured. Run the pipeline with serviceNowEnabled so the avd-prod-servicenow group is loaded, or turn the switch off.'
+}
+$serviceNowSkipReason = if (-not $serviceNowOn) { 'ServiceNow retirement is turned off (AVD_RECLAIM_SERVICENOW_ENABLED is not true).' } else { '' }
 $CmdbTable = ConvertFrom-AdoMacro $CmdbTable
 $CmdbRetiredField = ConvertFrom-AdoMacro $CmdbRetiredField
 $CmdbRetiredValue = ConvertFrom-AdoMacro $CmdbRetiredValue
@@ -346,7 +360,7 @@ foreach ($decision in $selected) {
 
         # --- 7. ServiceNow CMDB CI ----------------------------------------
         $snHeaders = $null
-        if ($ServiceNowInstanceUrl) {
+        if ($serviceNowOn) {
             $snHeaders = Get-ServiceNowHeader -InstanceUrl $ServiceNowInstanceUrl -ClientId $ServiceNowClientId -ClientSecret $ServiceNowClientSecret -UserName $ServiceNowUserName -Password $ServiceNowPassword
             $query = [Uri]::EscapeDataString("name=$vmName")
             $cis = @((Invoke-RestMethod -Method Get -Headers $snHeaders -Uri "$ServiceNowInstanceUrl/api/now/table/${CmdbTable}?sysparm_query=$query&sysparm_fields=sys_id,name,$CmdbRetiredField&sysparm_limit=5").result |
@@ -367,7 +381,7 @@ foreach ($decision in $selected) {
                 Write-Warning "${vmName}: several CMDB CIs share this name; none was retired automatically."
             }
         }
-        else { Add-Step 'RetireCmdbCi' 'Skipped' 'ServiceNow is not configured.' }
+        else { Add-Step 'RetireCmdbCi' 'Skipped' $serviceNowSkipReason }
 
         # --- 8. VM, then any disk or NIC not set to delete with it ----------
         $leftovers = @()

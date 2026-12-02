@@ -43,6 +43,13 @@ variables:
   AVD_RECLAIM_BCC_EUC: 'false'
   # One plain-text sentence at the end of every notice.
   AVD_RECLAIM_SUPPORT_TEXT: 'Questions? Contact the service desk and quote the desktop name above.'
+  # ServiceNow retirement switch. 'true' retires the VM's CMDB CI and adds a
+  # work note to its RITM during decommission. Anything else, or undefined,
+  # keeps ServiceNow out of retirement entirely, even when the
+  # avd-prod-servicenow group exists for the build. Leave it 'false' until
+  # the ServiceNow team is ready; turning it on also needs the pipeline's
+  # serviceNowEnabled parameter (DEPLOYMENT-GUIDE.md step 14.3).
+  AVD_RECLAIM_SERVICENOW_ENABLED: 'false'
   # Smtp mode only.
   AVD_RECLAIM_KEY_VAULT_NAME: ''
   AVD_RECLAIM_SMTP_SERVER: ''
