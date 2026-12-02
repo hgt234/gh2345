@@ -25,7 +25,7 @@ parameters:
     displayName: Workload
     type: string
     # One entry per workload; each needs a variable group avd-prod-<entry>.
-    # ServiceNow omits this parameter, so the first value is the default.
+    # ServiceNow omits this parameter, so it gets the default: value.
     default: example-workload
     values:
       - example-workload

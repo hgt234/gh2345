@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="980" height="1561" viewBox="0 0 980 1561" font-family="Helvetica, Arial, sans-serif" font-size="13">
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="1779" viewBox="0 0 980 1779" font-family="Helvetica, Arial, sans-serif" font-size="13">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#333333"/></marker></defs>
 <rect width="100%" height="100%" fill="#ffffff"/>
 <polyline points="170,70 170,110" fill="none" stroke="#333333" stroke-width="1.4"/>
@@ -8,154 +8,179 @@
 <text x="298" y="159" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">Yes</text>
 <polyline points="630,165 680,165" fill="none" stroke="#333333" stroke-width="1.4"/>
 <polygon points="680,165 670,170 670,160" fill="#333333"/>
-<polyline points="170,220 170,260" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="170,260 165,250 175,250" fill="#333333"/>
+<polyline points="280,165 320,165 320,249 360,249" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,249 350,254 350,244" fill="#333333"/>
+<polyline points="630,249 680,249" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,249 670,254 670,244" fill="#333333"/>
+<polyline points="170,220 170,320" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="170,320 165,310 175,310" fill="#333333"/>
 <text x="178" y="236" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">No</text>
-<polyline points="280,315 680,315" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="680,315 670,320 670,310" fill="#333333"/>
-<text x="298" y="309" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">Yes</text>
-<polyline points="170,370 170,410" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="170,410 165,400 175,400" fill="#333333"/>
-<text x="178" y="386" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">No</text>
-<polyline points="60,442 30,442 30,552 60,552" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="60,552 50,557 50,547" fill="#333333"/>
-<polyline points="280,552 360,552" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="360,552 350,557 350,547" fill="#333333"/>
-<polyline points="630,552 680,552" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="680,552 670,557 670,547" fill="#333333"/>
-<polyline points="60,442 30,442 30,662 60,662" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="60,662 50,667 50,657" fill="#333333"/>
-<polyline points="280,662 360,662" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="360,662 350,667 350,657" fill="#333333"/>
-<polyline points="630,662 680,662" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="680,662 670,667 670,657" fill="#333333"/>
-<polyline points="280,662 320,662 320,746 360,746" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="360,746 350,751 350,741" fill="#333333"/>
-<polyline points="630,746 680,746" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="680,746 670,751 670,741" fill="#333333"/>
-<polyline points="280,662 320,662 320,830 360,830" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="360,830 350,835 350,825" fill="#333333"/>
-<polyline points="630,830 680,830" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="680,830 670,835 670,825" fill="#333333"/>
-<polyline points="60,442 30,442 30,940 60,940" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="60,940 50,945 50,935" fill="#333333"/>
-<polyline points="280,940 360,940" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="360,940 350,945 350,935" fill="#333333"/>
-<polyline points="630,940 680,940" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="680,940 670,945 670,935" fill="#333333"/>
-<polyline points="60,442 30,442 30,1050 60,1050" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="60,1050 50,1055 50,1045" fill="#333333"/>
-<polyline points="280,1050 360,1050" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="360,1050 350,1055 350,1045" fill="#333333"/>
-<polyline points="630,1050 680,1050" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="680,1050 670,1055 670,1045" fill="#333333"/>
-<polyline points="280,1050 320,1050 320,1134 360,1134" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="360,1134 350,1139 350,1129" fill="#333333"/>
-<polyline points="630,1134 680,1134" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="680,1134 670,1139 670,1129" fill="#333333"/>
-<polyline points="280,1050 320,1050 320,1218 360,1218" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="360,1218 350,1223 350,1213" fill="#333333"/>
-<polyline points="630,1218 680,1218" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="680,1218 670,1223 670,1213" fill="#333333"/>
-<polyline points="280,1050 320,1050 320,1302 360,1302" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="360,1302 350,1307 350,1297" fill="#333333"/>
-<polyline points="630,1302 680,1302" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="680,1302 670,1307 670,1297" fill="#333333"/>
-<polyline points="60,442 30,442 30,1412 60,1412" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="60,1412 50,1417 50,1407" fill="#333333"/>
-<polyline points="280,1412 360,1412" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="360,1412 350,1417 350,1407" fill="#333333"/>
-<polyline points="630,1412 680,1412" fill="none" stroke="#333333" stroke-width="1.4"/>
-<polygon points="680,1412 670,1417 670,1407" fill="#333333"/>
+<polyline points="280,375 680,375" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,375 670,380 670,370" fill="#333333"/>
+<text x="298" y="369" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">Yes</text>
+<polyline points="170,430 170,470" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="170,470 165,460 175,460" fill="#333333"/>
+<text x="178" y="446" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">No</text>
+<polyline points="280,525 680,525" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,525 670,530 670,520" fill="#333333"/>
+<text x="298" y="519" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">Yes</text>
+<polyline points="170,580 170,620" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="170,620 165,610 175,610" fill="#333333"/>
+<text x="178" y="596" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">No</text>
+<polyline points="60,652 30,652 30,762 60,762" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="60,762 50,767 50,757" fill="#333333"/>
+<polyline points="280,762 360,762" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,762 350,767 350,757" fill="#333333"/>
+<polyline points="630,762 680,762" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,762 670,767 670,757" fill="#333333"/>
+<polyline points="60,652 30,652 30,872 60,872" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="60,872 50,877 50,867" fill="#333333"/>
+<polyline points="280,872 360,872" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,872 350,877 350,867" fill="#333333"/>
+<polyline points="630,872 680,872" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,872 670,877 670,867" fill="#333333"/>
+<polyline points="280,872 320,872 320,956 360,956" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,956 350,961 350,951" fill="#333333"/>
+<polyline points="630,956 680,956" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,956 670,961 670,951" fill="#333333"/>
+<polyline points="280,872 320,872 320,1040 360,1040" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1040 350,1045 350,1035" fill="#333333"/>
+<polyline points="630,1040 680,1040" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1040 670,1045 670,1035" fill="#333333"/>
+<polyline points="60,652 30,652 30,1150 60,1150" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="60,1150 50,1155 50,1145" fill="#333333"/>
+<polyline points="280,1150 360,1150" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1150 350,1155 350,1145" fill="#333333"/>
+<polyline points="630,1150 680,1150" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1150 670,1155 670,1145" fill="#333333"/>
+<polyline points="60,652 30,652 30,1260 60,1260" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="60,1260 50,1265 50,1255" fill="#333333"/>
+<polyline points="280,1260 360,1260" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1260 350,1265 350,1255" fill="#333333"/>
+<polyline points="630,1260 680,1260" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1260 670,1265 670,1255" fill="#333333"/>
+<polyline points="280,1260 320,1260 320,1344 360,1344" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1344 350,1349 350,1339" fill="#333333"/>
+<polyline points="630,1344 680,1344" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1344 670,1349 670,1339" fill="#333333"/>
+<polyline points="280,1260 320,1260 320,1428 360,1428" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1428 350,1433 350,1423" fill="#333333"/>
+<polyline points="630,1428 680,1428" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1428 670,1433 670,1423" fill="#333333"/>
+<polyline points="280,1260 320,1260 320,1512 360,1512" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1512 350,1517 350,1507" fill="#333333"/>
+<polyline points="630,1512 680,1512" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1512 670,1517 670,1507" fill="#333333"/>
+<polyline points="60,652 30,652 30,1622 60,1622" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="60,1622 50,1627 50,1617" fill="#333333"/>
+<polyline points="280,1622 360,1622" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1622 350,1627 350,1617" fill="#333333"/>
+<polyline points="630,1622 680,1622" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1622 670,1627 670,1617" fill="#333333"/>
 <rect x="60" y="20" width="220" height="50" rx="25" fill="#f5f5f5" stroke="#666666" stroke-width="1.2"/>
 <text x="170" y="41.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Start-AvdBuild.ps1 -Wait</text>
 <text x="170" y="57.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">finished</text>
 <polygon points="170,110 280,165 170,220 60,165" fill="#fff2cc" stroke="#d6b656" stroke-width="1.2"/>
-<text x="170" y="153.55" text-anchor="middle" fill="#1a1a1a">Did it stop</text>
-<text x="170" y="169.55" text-anchor="middle" fill="#1a1a1a">before printing a</text>
-<text x="170" y="185.55" text-anchor="middle" fill="#1a1a1a">RunUrl?</text>
+<text x="170" y="161.55" text-anchor="middle" fill="#1a1a1a">Error before any</text>
+<text x="170" y="177.55" text-anchor="middle" fill="#1a1a1a">inProgress line?</text>
 <rect x="360" y="133" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
-<text x="495" y="161.55" text-anchor="middle" fill="#1a1a1a">Input, sign-in, settings file, or</text>
-<text x="495" y="177.55" text-anchor="middle" fill="#1a1a1a">duplicate RITM (table 6.1)</text>
+<text x="495" y="161.55" text-anchor="middle" fill="#1a1a1a">Input, sign-in, or settings file</text>
+<text x="495" y="177.55" text-anchor="middle" fill="#1a1a1a">(table 6.1)</text>
 <rect x="680" y="133" width="270" height="64" rx="6" fill="#dae8fc" stroke="#6c8ebf" stroke-width="1.2"/>
 <text x="815" y="161.55" text-anchor="middle" fill="#1a1a1a">Fix the cause, then run the same</text>
 <text x="815" y="177.55" text-anchor="middle" fill="#1a1a1a">command again</text>
-<polygon points="170,260 280,315 170,370 60,315" fill="#fff2cc" stroke="#d6b656" stroke-width="1.2"/>
-<text x="170" y="319.55" text-anchor="middle" fill="#1a1a1a">Result succeeded?</text>
-<rect x="680" y="283" width="270" height="64" rx="6" fill="#d5e8d4" stroke="#82b366" stroke-width="1.2"/>
-<text x="815" y="311.55" text-anchor="middle" fill="#1a1a1a">Paste the WorkNote, send connection</text>
-<text x="815" y="327.55" text-anchor="middle" fill="#1a1a1a">details, resolve the RITM</text>
-<rect x="60" y="410" width="220" height="64" rx="0" fill="#f5f5f5" stroke="#666666" stroke-width="1.2"/>
-<text x="170" y="438.55" text-anchor="middle" fill="#1a1a1a">Open the RunUrl and find the</text>
-<text x="170" y="454.55" text-anchor="middle" fill="#1a1a1a">stage that failed (red)</text>
-<rect x="60" y="520" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
-<text x="170" y="556.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">ValidateRequest</text>
-<rect x="360" y="520" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
-<text x="495" y="556.55" text-anchor="middle" fill="#1a1a1a">RITM or UPN rejected</text>
-<rect x="680" y="520" width="270" height="64" rx="6" fill="#dae8fc" stroke="#6c8ebf" stroke-width="1.2"/>
-<text x="815" y="556.55" text-anchor="middle" fill="#1a1a1a">Correct the input, then run again</text>
-<rect x="60" y="630" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
-<text x="170" y="666.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Provision</text>
-<rect x="360" y="630" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
-<text x="495" y="666.55" text-anchor="middle" fill="#1a1a1a">Entra user not found or disabled</text>
-<rect x="680" y="630" width="270" height="64" rx="6" fill="#dae8fc" stroke="#6c8ebf" stroke-width="1.2"/>
-<text x="815" y="658.55" text-anchor="middle" fill="#1a1a1a">Confirm the UPN and account with the</text>
-<text x="815" y="674.55" text-anchor="middle" fill="#1a1a1a">requester, then run again</text>
-<rect x="360" y="714" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
-<text x="495" y="742.55" text-anchor="middle" fill="#1a1a1a">Host name owned by another RITM, or</text>
-<text x="495" y="758.55" text-anchor="middle" fill="#1a1a1a">what-if shows Delete or Recreate</text>
-<rect x="680" y="714" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
-<text x="815" y="750.55" text-anchor="middle" fill="#1a1a1a">Stop. Escalate with the run URL</text>
-<rect x="360" y="798" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
-<text x="495" y="826.55" text-anchor="middle" fill="#1a1a1a">Quota, capacity, or a VM extension</text>
-<text x="495" y="842.55" text-anchor="middle" fill="#1a1a1a">failed</text>
-<rect x="680" y="798" width="270" height="64" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
-<text x="815" y="834.55" text-anchor="middle" fill="#1a1a1a">Run again once. Same error: escalate</text>
-<rect x="60" y="908" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
-<text x="170" y="944.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Readiness</text>
-<rect x="360" y="908" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
-<text x="495" y="936.55" text-anchor="middle" fill="#1a1a1a">Did not become ready in time (pending</text>
-<text x="495" y="952.55" text-anchor="middle" fill="#1a1a1a">checks are listed)</text>
-<rect x="680" y="908" width="270" height="64" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
-<text x="815" y="936.55" text-anchor="middle" fill="#1a1a1a">Run again once. Same check still</text>
-<text x="815" y="952.55" text-anchor="middle" fill="#1a1a1a">pending: escalate</text>
-<rect x="60" y="1018" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
-<text x="170" y="1054.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Assign</text>
-<rect x="360" y="1018" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
-<text x="495" y="1046.55" text-anchor="middle" fill="#1a1a1a">Session host already assigned to</text>
-<text x="495" y="1062.55" text-anchor="middle" fill="#1a1a1a">another user</text>
-<rect x="680" y="1018" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
-<text x="815" y="1054.55" text-anchor="middle" fill="#1a1a1a">Stop. Escalate</text>
-<rect x="360" y="1102" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
-<text x="495" y="1130.55" text-anchor="middle" fill="#1a1a1a">User already has a desktop in this</text>
-<text x="495" y="1146.55" text-anchor="middle" fill="#1a1a1a">host pool</text>
-<rect x="680" y="1102" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
-<text x="815" y="1130.55" text-anchor="middle" fill="#1a1a1a">Stop. Duplicate request: confirm with</text>
-<text x="815" y="1146.55" text-anchor="middle" fill="#1a1a1a">the requester, put the RITM on hold</text>
-<rect x="360" y="1186" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
-<text x="495" y="1214.55" text-anchor="middle" fill="#1a1a1a">Session host not Available within 20</text>
-<text x="495" y="1230.55" text-anchor="middle" fill="#1a1a1a">minutes</text>
-<rect x="680" y="1186" width="270" height="64" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
-<text x="815" y="1222.55" text-anchor="middle" fill="#1a1a1a">Run again once. Same error: escalate</text>
-<rect x="360" y="1270" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
-<text x="495" y="1298.55" text-anchor="middle" fill="#1a1a1a">Graph refused: pipeline must own the</text>
-<text x="495" y="1314.55" text-anchor="middle" fill="#1a1a1a">access group</text>
-<rect x="680" y="1270" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
-<text x="815" y="1306.55" text-anchor="middle" fill="#1a1a1a">Stop. Escalate (configuration problem)</text>
-<rect x="60" y="1380" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
-<text x="170" y="1408.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Any other error, or the run is</text>
-<text x="170" y="1424.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">waiting for permission</text>
-<rect x="360" y="1380" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
-<text x="495" y="1416.55" text-anchor="middle" fill="#1a1a1a">Not listed in section 6</text>
-<rect x="680" y="1380" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
-<text x="815" y="1408.55" text-anchor="middle" fill="#1a1a1a">Escalate with the run URL and the last</text>
-<text x="815" y="1424.55" text-anchor="middle" fill="#1a1a1a">error lines</text>
-<rect x="60" y="1500" width="215" height="36" rx="6" fill="#d5e8d4" stroke="#82b366" stroke-width="1.2"/>
-<text x="167.5" y="1522.55" text-anchor="middle" fill="#1a1a1a">Done</text>
-<rect x="290" y="1500" width="215" height="36" rx="6" fill="#dae8fc" stroke="#6c8ebf" stroke-width="1.2"/>
-<text x="397.5" y="1522.55" text-anchor="middle" fill="#1a1a1a">Fix, then run again</text>
-<rect x="520" y="1500" width="215" height="36" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
-<text x="627.5" y="1522.55" text-anchor="middle" fill="#1a1a1a">Run once, then escalate</text>
-<rect x="750" y="1500" width="215" height="36" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
-<text x="857.5" y="1522.55" text-anchor="middle" fill="#1a1a1a">Stop and escalate</text>
+<rect x="360" y="217" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="245.55" text-anchor="middle" fill="#1a1a1a">Run in progress, or RITM already</text>
+<text x="495" y="261.55" text-anchor="middle" fill="#1a1a1a">succeeded</text>
+<rect x="680" y="217" width="270" height="64" rx="6" fill="#eeeeee" stroke="#7a7a7a" stroke-width="1.2"/>
+<text x="815" y="245.55" text-anchor="middle" fill="#1a1a1a">Do not rerun. Wait for it, or check</text>
+<text x="815" y="261.55" text-anchor="middle" fill="#1a1a1a">the earlier run</text>
+<polygon points="170,320 280,375 170,430 60,375" fill="#fff2cc" stroke="#d6b656" stroke-width="1.2"/>
+<text x="170" y="379.55" text-anchor="middle" fill="#1a1a1a">Result succeeded?</text>
+<rect x="680" y="343" width="270" height="64" rx="6" fill="#d5e8d4" stroke="#82b366" stroke-width="1.2"/>
+<text x="815" y="371.55" text-anchor="middle" fill="#1a1a1a">Paste the WorkNote, send connection</text>
+<text x="815" y="387.55" text-anchor="middle" fill="#1a1a1a">details, resolve the RITM</text>
+<polygon points="170,470 280,525 170,580 60,525" fill="#fff2cc" stroke="#d6b656" stroke-width="1.2"/>
+<text x="170" y="521.55" text-anchor="middle" fill="#1a1a1a">WorkNote says</text>
+<text x="170" y="537.55" text-anchor="middle" fill="#1a1a1a">still running?</text>
+<rect x="680" y="493" width="270" height="64" rx="6" fill="#eeeeee" stroke="#7a7a7a" stroke-width="1.2"/>
+<text x="815" y="521.55" text-anchor="middle" fill="#1a1a1a">Do not rerun. Follow the run in Azure</text>
+<text x="815" y="537.55" text-anchor="middle" fill="#1a1a1a">DevOps (5.3)</text>
+<rect x="60" y="620" width="220" height="64" rx="0" fill="#f5f5f5" stroke="#666666" stroke-width="1.2"/>
+<text x="170" y="648.55" text-anchor="middle" fill="#1a1a1a">Open the run and find the</text>
+<text x="170" y="664.55" text-anchor="middle" fill="#1a1a1a">stage that failed (red)</text>
+<rect x="60" y="730" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
+<text x="170" y="766.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">ValidateRequest</text>
+<rect x="360" y="730" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="766.55" text-anchor="middle" fill="#1a1a1a">RITM or UPN rejected</text>
+<rect x="680" y="730" width="270" height="64" rx="6" fill="#dae8fc" stroke="#6c8ebf" stroke-width="1.2"/>
+<text x="815" y="766.55" text-anchor="middle" fill="#1a1a1a">Correct the input, then run again</text>
+<rect x="60" y="840" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
+<text x="170" y="876.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Provision</text>
+<rect x="360" y="840" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="868.55" text-anchor="middle" fill="#1a1a1a">Entra user not found or disabled (can</text>
+<text x="495" y="884.55" text-anchor="middle" fill="#1a1a1a">also show in Assign)</text>
+<rect x="680" y="840" width="270" height="64" rx="6" fill="#dae8fc" stroke="#6c8ebf" stroke-width="1.2"/>
+<text x="815" y="868.55" text-anchor="middle" fill="#1a1a1a">Confirm the UPN and account with the</text>
+<text x="815" y="884.55" text-anchor="middle" fill="#1a1a1a">requester, then run again</text>
+<rect x="360" y="924" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="952.55" text-anchor="middle" fill="#1a1a1a">Host name owned by another RITM, or</text>
+<text x="495" y="968.55" text-anchor="middle" fill="#1a1a1a">what-if contains a delete or recreate</text>
+<rect x="680" y="924" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="815" y="960.55" text-anchor="middle" fill="#1a1a1a">Stop. Escalate with the run URL</text>
+<rect x="360" y="1008" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1036.55" text-anchor="middle" fill="#1a1a1a">Quota, capacity, what-if failed, or a</text>
+<text x="495" y="1052.55" text-anchor="middle" fill="#1a1a1a">VM extension failed</text>
+<rect x="680" y="1008" width="270" height="64" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
+<text x="815" y="1044.55" text-anchor="middle" fill="#1a1a1a">Run again once. Same error: escalate</text>
+<rect x="60" y="1118" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
+<text x="170" y="1154.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Readiness</text>
+<rect x="360" y="1118" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1146.55" text-anchor="middle" fill="#1a1a1a">Did not become ready in time (pending</text>
+<text x="495" y="1162.55" text-anchor="middle" fill="#1a1a1a">checks are listed)</text>
+<rect x="680" y="1118" width="270" height="64" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
+<text x="815" y="1146.55" text-anchor="middle" fill="#1a1a1a">Run again once. Same check still</text>
+<text x="815" y="1162.55" text-anchor="middle" fill="#1a1a1a">pending: escalate</text>
+<rect x="60" y="1228" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
+<text x="170" y="1264.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Assign</text>
+<rect x="360" y="1228" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1256.55" text-anchor="middle" fill="#1a1a1a">Session host already assigned to</text>
+<text x="495" y="1272.55" text-anchor="middle" fill="#1a1a1a">another user</text>
+<rect x="680" y="1228" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="815" y="1264.55" text-anchor="middle" fill="#1a1a1a">Stop. Escalate</text>
+<rect x="360" y="1312" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1340.55" text-anchor="middle" fill="#1a1a1a">User already has a desktop in this</text>
+<text x="495" y="1356.55" text-anchor="middle" fill="#1a1a1a">host pool</text>
+<rect x="680" y="1312" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="815" y="1340.55" text-anchor="middle" fill="#1a1a1a">Stop. Duplicate request: confirm with</text>
+<text x="815" y="1356.55" text-anchor="middle" fill="#1a1a1a">the requester, put the RITM on hold</text>
+<rect x="360" y="1396" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1424.55" text-anchor="middle" fill="#1a1a1a">Session host not Available within 20</text>
+<text x="495" y="1440.55" text-anchor="middle" fill="#1a1a1a">minutes</text>
+<rect x="680" y="1396" width="270" height="64" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
+<text x="815" y="1432.55" text-anchor="middle" fill="#1a1a1a">Run again once. Same error: escalate</text>
+<rect x="360" y="1480" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1508.55" text-anchor="middle" fill="#1a1a1a">Graph refused: pipeline must own the</text>
+<text x="495" y="1524.55" text-anchor="middle" fill="#1a1a1a">access group</text>
+<rect x="680" y="1480" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="815" y="1516.55" text-anchor="middle" fill="#1a1a1a">Stop. Escalate (configuration problem)</text>
+<rect x="60" y="1590" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
+<text x="170" y="1618.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Any other error, or the run is</text>
+<text x="170" y="1634.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">waiting for permission</text>
+<rect x="360" y="1590" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1626.55" text-anchor="middle" fill="#1a1a1a">Not listed in section 6</text>
+<rect x="680" y="1590" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="815" y="1618.55" text-anchor="middle" fill="#1a1a1a">Escalate with the run URL and the last</text>
+<text x="815" y="1634.55" text-anchor="middle" fill="#1a1a1a">error lines</text>
+<rect x="60" y="1710" width="166" height="44" rx="6" fill="#d5e8d4" stroke="#82b366" stroke-width="1.2"/>
+<text x="143" y="1736.55" text-anchor="middle" fill="#1a1a1a">Done</text>
+<rect x="238" y="1710" width="166" height="44" rx="6" fill="#dae8fc" stroke="#6c8ebf" stroke-width="1.2"/>
+<text x="321" y="1736.55" text-anchor="middle" fill="#1a1a1a">Fix, then run again</text>
+<rect x="416" y="1710" width="166" height="44" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
+<text x="499" y="1728.55" text-anchor="middle" fill="#1a1a1a">Run once, then</text>
+<text x="499" y="1744.55" text-anchor="middle" fill="#1a1a1a">escalate</text>
+<rect x="594" y="1710" width="166" height="44" rx="6" fill="#eeeeee" stroke="#7a7a7a" stroke-width="1.2"/>
+<text x="677" y="1736.55" text-anchor="middle" fill="#1a1a1a">Wait, do not rerun</text>
+<rect x="772" y="1710" width="166" height="44" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="855" y="1736.55" text-anchor="middle" fill="#1a1a1a">Stop and escalate</text>
 </svg>

@@ -1,7 +1,7 @@
 @{
-    # Unlike the pipeline scripts, everything in endpoint/ runs on the session
-    # hosts under stock Windows PowerShell 5.1 (Intune scheduled task), so the
-    # 5.1 compatibility rules apply here.
+    # Unlike the pipeline scripts, the technician launcher must also run on
+    # stock Windows PowerShell 5.1 on a technician workstation, so the 5.1
+    # compatibility rules apply here.
     Severity = @('Error', 'Warning')
     Rules = @{
         PSUseCompatibleSyntax = @{

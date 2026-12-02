@@ -31,9 +31,9 @@ Authorization: configured on the REST Message credential
 ```
 
 The `workload` parameter is not sent, so the pipeline's default workload is used.
-The default is the first entry of the `workload` values list in
-`pipelines/azure-pipelines-avd-provision.yml`; keep the production workload
-first, or send `workload` from the Action script if more than one exists.
+The default is the `default:` value of the `workload` parameter in
+`pipelines/azure-pipelines-avd-provision.yml`; set it to the production
+workload, or send `workload` from the Action script if more than one exists.
 
 `requestedHostName` is not requester-selected. The Action script derives it as
 `AVD` plus the digits of `ritmNumber`, and the pipeline's first stage derives and

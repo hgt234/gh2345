@@ -35,7 +35,8 @@
     Stay until the pipeline finishes, then show text for the RITM work notes.
 
 .PARAMETER WaitMinutes
-    Maximum wait. The pipeline's job timeouts total about 200 minutes.
+    Maximum wait. A build can run longer: Provision allows 75 minutes and
+    Readiness 140, and the other jobs use the Azure DevOps default timeout.
 
 .PARAMETER PollSeconds
     Seconds between status checks while waiting.

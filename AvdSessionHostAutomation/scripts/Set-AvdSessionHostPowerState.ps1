@@ -3,12 +3,13 @@
 .SYNOPSIS
     Starts or deallocates a session host VM that belongs to this request.
 .DESCRIPTION
-    Used by the build pipeline in three places:
+    Used by the build pipeline in four places:
     - Provision, State Running: a rerun over a VM that a failed run (or a
       person, or the guest self-deallocate task) deallocated starts it again,
       so its extensions can run and the readiness checks can pass.
     - Readiness, State Running: the same, for "Rerun failed stages", which
       skips a Provision stage that succeeded the first time.
+    - Assign, State Running: the same, when only Assign is rerun.
     - OnFailure, State Deallocated: a failed or cancelled build stops the VM,
       so it does not keep running and costing money. The VM, its disk, NIC,
       and AVD registration are kept for troubleshooting; start it to look.

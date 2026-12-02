@@ -24,7 +24,8 @@
 
     The session host must exist, be Available, and be unassigned or already
     assigned to the same user; any other assignment fails the script. A second
-    run with nothing to change performs no writes.
+    run skips role grants that already exist; the assignment itself is sent
+    again, which also re-enables new sessions on a drained host.
 
     With -WhatIf, all discovery and validation runs and a summary of the
     grants and assignment that would occur is printed; nothing is changed.
