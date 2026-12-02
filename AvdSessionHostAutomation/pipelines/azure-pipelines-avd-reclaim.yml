@@ -1,0 +1,257 @@
+# Daily idle reclaim of personal AVD desktops built by the provision pipeline.
+# One stage per workload, run in parallel; a failure in one workload does not
+# stop the others. Each stage:
+#   1. Plan    - reads the host pool, session hosts, and VMs; decides per VM
+#                (read-only). Activity is the session host heartbeat, which is
+#                a usage signal because idle hosts are always deallocated.
+#   2. Notice  - clears flags on used desktops, flags desktops idle for
+#                AVD_RECLAIM_IDLE_DAYS and emails the user and manager.
+#   3. Decom   - decommissions desktops whose notice period has passed:
+#                session host, user access, Intune and Entra records, CMDB CI,
+#                then the VM with its OS disk and NIC.
+#   4. Report  - run summary on the build page, digest email to the EUC team.
+# AVD_RECLAIM_MODE in each workload's variable group controls what happens:
+# Report (nothing changes), Notify (tags and email, no deletion), or Enforce.
+# State lives only in VM tags (Reclaim*); see docs/RECLAIM-PROCESS.md.
+name: reclaim-$(Date:yyyyMMdd)$(Rev:.r)
+
+trigger: none
+pr: none
+
+schedules:
+  # 06:00 UTC daily. always: true runs it even when main has not changed.
+  - cron: '0 6 * * *'
+    displayName: Daily idle reclaim
+    branches:
+      include:
+        - main
+    always: true
+
+parameters:
+  # Scheduled runs use these defaults. Each entry needs a variable group
+  # avd-prod-<entry>; keep the list in step with the provision pipeline.
+  - name: workloads
+    displayName: Workloads
+    type: object
+    default:
+      - example-workload
+  # Loads avd-prod-servicenow so decommission retires the CMDB CI and notes
+  # the RITM. Set the default to true once the ServiceNow group exists.
+  # Lab rehearsal only: a simulated "today" (yyyy-MM-dd). Refused unless the
+  # workload group sets AVD_RECLAIM_ALLOW_DATE_OVERRIDE to 'true', which a
+  # production group must never do. Scheduled runs leave it empty.
+  - name: asOfDate
+    displayName: Simulated run date, lab only (yyyy-MM-dd; leave empty)
+    type: string
+    default: ''
+  - name: serviceNowEnabled
+    displayName: Update ServiceNow (CMDB CI and RITM work note)
+    type: boolean
+    default: false
+
+variables:
+  # Mail, thresholds, caps, and the service connection, shared by every
+  # workload. A workload group may override any of them except
+  # AVD_RECLAIM_SERVICE_CONNECTION, because stage variables win at run time
+  # but connection names are resolved at compile time from pipeline-level
+  # variables only.
+  - group: avd-prod-reclaim
+  - ${{ if eq(parameters.serviceNowEnabled, true) }}:
+      - group: avd-prod-servicenow
+  - name: reclaimDirectory
+    value: $(Build.ArtifactStagingDirectory)/reclaim
+
+stages:
+  - ${{ each workload in parameters.workloads }}:
+      - stage: Reclaim_${{ replace(workload, '-', '_') }}
+        displayName: Idle reclaim ${{ workload }}
+        dependsOn: []
+        variables:
+          - group: avd-prod-${{ workload }}
+        jobs:
+          - job: Reclaim
+            pool:
+              vmImage: windows-latest
+            timeoutInMinutes: 120
+            steps:
+              # SMTP mode only. The secrets become the variables
+              # $(avd-reclaim-smtp-username) and $(avd-reclaim-smtp-password).
+              - task: AzureKeyVault@2
+                displayName: Read the SMTP relay credentials
+                condition: and(succeeded(), eq(variables['AVD_RECLAIM_MAIL_MODE'], 'Smtp'))
+                inputs:
+                  azureSubscription: $(AVD_RECLAIM_SERVICE_CONNECTION)
+                  KeyVaultName: $(AVD_RECLAIM_KEY_VAULT_NAME)
+                  SecretsFilter: avd-reclaim-smtp-username,avd-reclaim-smtp-password
+                  RunAsPreJob: false
+
+              - task: AzureCLI@2
+                displayName: Plan (read-only)
+                env:
+                  SUBSCRIPTION_ID: $(AVD_SUBSCRIPTION_ID)
+                  SESSION_HOST_RESOURCE_GROUP: $(AVD_SESSION_HOST_RESOURCE_GROUP)
+                  PLATFORM_RESOURCE_GROUP: $(AVD_PLATFORM_RESOURCE_GROUP)
+                  HOST_POOL_NAME: $(AVD_HOST_POOL_NAME)
+                  IDLE_DAYS: $(AVD_RECLAIM_IDLE_DAYS)
+                  NOTICE_DAYS: $(AVD_RECLAIM_NOTICE_DAYS)
+                  CAMPER_THRESHOLD: $(AVD_RECLAIM_CAMPER_THRESHOLD)
+                  AS_OF_DATE: ${{ parameters.asOfDate }}
+                  ALLOW_DATE_OVERRIDE: $(AVD_RECLAIM_ALLOW_DATE_OVERRIDE)
+                  RECLAIM_DIRECTORY: $(reclaimDirectory)
+                inputs:
+                  azureSubscription: $(AVD_RECLAIM_SERVICE_CONNECTION)
+                  scriptType: pscore
+                  scriptLocation: inlineScript
+                  inlineScript: |
+                    & 'scripts/Get-AvdReclaimPlan.ps1' `
+                      -SubscriptionId $env:SUBSCRIPTION_ID `
+                      -SessionHostResourceGroupName $env:SESSION_HOST_RESOURCE_GROUP `
+                      -PlatformResourceGroupName $env:PLATFORM_RESOURCE_GROUP `
+                      -HostPoolName $env:HOST_POOL_NAME `
+                      -IdleDays $env:IDLE_DAYS `
+                      -NoticeDays $env:NOTICE_DAYS `
+                      -CamperThreshold $env:CAMPER_THRESHOLD `
+                      -AsOfDateOverride $env:AS_OF_DATE `
+                      -AllowDateOverride $env:ALLOW_DATE_OVERRIDE `
+                      -PlanPath "$env:RECLAIM_DIRECTORY/reclaim-plan.json"
+
+              - task: AzureCLI@2
+                displayName: Clear, flag, and notify
+                env:
+                  MODE: $(AVD_RECLAIM_MODE)
+                  MAIL_MODE: $(AVD_RECLAIM_MAIL_MODE)
+                  SENDER_MAILBOX: $(AVD_RECLAIM_SENDER)
+                  EUC_MAILBOX: $(AVD_RECLAIM_EUC_MAILBOX)
+                  BCC_EUC: $(AVD_RECLAIM_BCC_EUC)
+                  SUPPORT_TEXT: $(AVD_RECLAIM_SUPPORT_TEXT)
+                  MAX_NEW_FLAGS: $(AVD_RECLAIM_MAX_NEW_FLAGS_PER_RUN)
+                  SMTP_SERVER: $(AVD_RECLAIM_SMTP_SERVER)
+                  SMTP_PORT: $(AVD_RECLAIM_SMTP_PORT)
+                  SMTP_USE_SSL: $(AVD_RECLAIM_SMTP_USE_SSL)
+                  SMTP_USERNAME: $(avd-reclaim-smtp-username)
+                  SMTP_PASSWORD: $(avd-reclaim-smtp-password)
+                  RECLAIM_DIRECTORY: $(reclaimDirectory)
+                inputs:
+                  azureSubscription: $(AVD_RECLAIM_SERVICE_CONNECTION)
+                  scriptType: pscore
+                  scriptLocation: inlineScript
+                  inlineScript: |
+                    & 'scripts/Invoke-AvdReclaimNotice.ps1' `
+                      -PlanPath "$env:RECLAIM_DIRECTORY/reclaim-plan.json" `
+                      -ResultPath "$env:RECLAIM_DIRECTORY/reclaim-notice.json" `
+                      -Mode $env:MODE `
+                      -MailMode $env:MAIL_MODE `
+                      -SenderMailbox $env:SENDER_MAILBOX `
+                      -EucMailbox $env:EUC_MAILBOX `
+                      -BccEuc $env:BCC_EUC `
+                      -SupportText $env:SUPPORT_TEXT `
+                      -MaxNewFlagsPerRun $env:MAX_NEW_FLAGS `
+                      -SmtpServer $env:SMTP_SERVER `
+                      -SmtpPort $env:SMTP_PORT `
+                      -SmtpUseSsl $env:SMTP_USE_SSL `
+                      -SmtpUserName $env:SMTP_USERNAME `
+                      -SmtpPassword $env:SMTP_PASSWORD
+
+              # Deletes only in Enforce mode. -Confirm:$false is required:
+              # the script is ConfirmImpact High and the agent cannot answer
+              # a prompt.
+              - task: AzureCLI@2
+                displayName: Decommission expired desktops
+                env:
+                  MODE: $(AVD_RECLAIM_MODE)
+                  DESKTOP_APP_GROUP_NAME: $(AVD_DESKTOP_APP_GROUP_NAME)
+                  USER_ACCESS_MODE: $(AVD_USER_ACCESS_MODE)
+                  ACCESS_GROUP_ID: $(AVD_ACCESS_GROUP_ID)
+                  SELF_DEALLOCATE_ROLE_ID: $(AVD_SELF_DEALLOCATE_ROLE_ID)
+                  DELETE_DEVICES: $(AVD_RECLAIM_DELETE_DEVICES)
+                  MAX_DECOM: $(AVD_RECLAIM_MAX_DECOM_PER_RUN)
+                  SN_INSTANCE_URL: $(SN_INSTANCE_URL)
+                  SN_CLIENT_ID: $(SN_CLIENT_ID)
+                  SN_CLIENT_SECRET: $(SN_CLIENT_SECRET)
+                  SN_USERNAME: $(SN_USERNAME)
+                  SN_PASSWORD: $(SN_PASSWORD)
+                  SN_CMDB_TABLE: $(SN_CMDB_TABLE)
+                  SN_CMDB_RETIRED_FIELD: $(SN_CMDB_RETIRED_FIELD)
+                  SN_CMDB_RETIRED_VALUE: $(SN_CMDB_RETIRED_VALUE)
+                  RECLAIM_DIRECTORY: $(reclaimDirectory)
+                inputs:
+                  azureSubscription: $(AVD_RECLAIM_SERVICE_CONNECTION)
+                  scriptType: pscore
+                  scriptLocation: inlineScript
+                  inlineScript: |
+                    & 'scripts/Remove-AvdReclaimedSessionHost.ps1' `
+                      -PlanPath "$env:RECLAIM_DIRECTORY/reclaim-plan.json" `
+                      -ResultPath "$env:RECLAIM_DIRECTORY/reclaim-decom.json" `
+                      -Mode $env:MODE `
+                      -DesktopAppGroupName $env:DESKTOP_APP_GROUP_NAME `
+                      -UserAccessMode $env:USER_ACCESS_MODE `
+                      -AccessGroupId $env:ACCESS_GROUP_ID `
+                      -SelfDeallocateRoleId $env:SELF_DEALLOCATE_ROLE_ID `
+                      -DeleteDevices $env:DELETE_DEVICES `
+                      -MaxDecomPerRun $env:MAX_DECOM `
+                      -ServiceNowInstanceUrl $env:SN_INSTANCE_URL `
+                      -ServiceNowClientId $env:SN_CLIENT_ID `
+                      -ServiceNowClientSecret $env:SN_CLIENT_SECRET `
+                      -ServiceNowUserName $env:SN_USERNAME `
+                      -ServiceNowPassword $env:SN_PASSWORD `
+                      -CmdbTable $env:SN_CMDB_TABLE `
+                      -CmdbRetiredField $env:SN_CMDB_RETIRED_FIELD `
+                      -CmdbRetiredValue $env:SN_CMDB_RETIRED_VALUE `
+                      -Confirm:$false
+
+              - task: AzureCLI@2
+                displayName: Summarise and send the EUC digest
+                condition: always()
+                env:
+                  WORKLOAD: ${{ workload }}
+                  MODE: $(AVD_RECLAIM_MODE)
+                  MAIL_MODE: $(AVD_RECLAIM_MAIL_MODE)
+                  SENDER_MAILBOX: $(AVD_RECLAIM_SENDER)
+                  EUC_MAILBOX: $(AVD_RECLAIM_EUC_MAILBOX)
+                  SMTP_SERVER: $(AVD_RECLAIM_SMTP_SERVER)
+                  SMTP_PORT: $(AVD_RECLAIM_SMTP_PORT)
+                  SMTP_USE_SSL: $(AVD_RECLAIM_SMTP_USE_SSL)
+                  SMTP_USERNAME: $(avd-reclaim-smtp-username)
+                  SMTP_PASSWORD: $(avd-reclaim-smtp-password)
+                  RECLAIM_DIRECTORY: $(reclaimDirectory)
+                inputs:
+                  azureSubscription: $(AVD_RECLAIM_SERVICE_CONNECTION)
+                  scriptType: pscore
+                  scriptLocation: inlineScript
+                  inlineScript: |
+                    $plan = "$env:RECLAIM_DIRECTORY/reclaim-plan.json"
+                    if (-not (Test-Path -LiteralPath $plan)) {
+                      # Lab finding 2026-12-02: without this the publish step
+                      # also failed (path does not exist) and hid the cause.
+                      New-Item -ItemType Directory -Path $env:RECLAIM_DIRECTORY -Force | Out-Null
+                      $note = "## Idle reclaim: $env:WORKLOAD`n`nThe Plan step did not complete, so nothing was changed. See the Plan step's log for the reason."
+                      $note | Set-Content -LiteralPath "$env:RECLAIM_DIRECTORY/reclaim-summary.md" -Encoding utf8
+                      Write-Output "##vso[task.uploadsummary]$env:RECLAIM_DIRECTORY/reclaim-summary.md"
+                      Write-Output 'No plan was written, so there is nothing to summarise.'
+                      return
+                    }
+                    & 'scripts/Send-AvdReclaimReport.ps1' `
+                      -PlanPath $plan `
+                      -NoticeResultPath "$env:RECLAIM_DIRECTORY/reclaim-notice.json" `
+                      -DecomResultPath "$env:RECLAIM_DIRECTORY/reclaim-decom.json" `
+                      -Workload $env:WORKLOAD `
+                      -Mode $env:MODE `
+                      -MailMode $env:MAIL_MODE `
+                      -SenderMailbox $env:SENDER_MAILBOX `
+                      -EucMailbox $env:EUC_MAILBOX `
+                      -SummaryPath "$env:RECLAIM_DIRECTORY/reclaim-summary.md" `
+                      -SmtpServer $env:SMTP_SERVER `
+                      -SmtpPort $env:SMTP_PORT `
+                      -SmtpUseSsl $env:SMTP_USE_SSL `
+                      -SmtpUserName $env:SMTP_USERNAME `
+                      -SmtpPassword $env:SMTP_PASSWORD `
+                      -Confirm:$false
+
+              # Holds VM names and UPNs; retained with the run like the
+              # provision pipeline's readiness artifact.
+              - task: PublishPipelineArtifact@1
+                displayName: Publish the reclaim records
+                condition: always()
+                inputs:
+                  targetPath: $(reclaimDirectory)
+                  artifact: reclaim-${{ workload }}-$(System.JobAttempt)

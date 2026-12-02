@@ -25,7 +25,7 @@ creates or changes only these things:
 
 | Object | Change |
 |---|---|
-| VM, NIC, OS disk | Created; an existing VM with the same RITM and user is converged. A Premium SSD performance tier is set on the disk after deployment |
+| VM, NIC, OS disk | Created; an existing VM with the same RITM and user is converged. A Premium SSD performance tier, when one is configured, is set on the disk after deployment |
 | VM extensions | ExtendOsVolume, AADLoginForWindows, MicrosoftPowershellDSC (the AVD agent) |
 | Host-pool registration token | Reused when at least 30 minutes remain, otherwise renewed |
 | Workload access group | The user is added as a direct member (only when `AVD_ACCESS_GROUP_ID` is set) |
@@ -34,7 +34,7 @@ creates or changes only these things:
 | VM power state | Started on a rerun; deallocated after a failure |
 
 **Never touched.** The subscription, VNet, subnet, NSGs, route tables, host
-pool settings, application group, workspace, Conditional Access, and any VM
+pool settings other than the registration token, application group, workspace, Conditional Access, and any VM
 owned by another request. The build deletes nothing; removing desktops is
 the job of the decommissioning process (section 7).
 
@@ -47,12 +47,13 @@ the job of the decommissioning process (section 7).
                                     |
    1 ValidateRequest   check RITM, UPN, sys_id; derive host name AVD<digits>
                                     |
-   2 Provision         start a stopped VM -> ARM what-if -> block Delete/Recreate
-                       -> renew token if needed -> incremental Bicep deployment
-                       -> set the disk performance tier
+   2 Provision         start a stopped VM -> renew token if needed -> ARM what-if
+                       -> block Delete/Recreate -> incremental Bicep deployment
+                       -> set the disk performance tier (when configured)
                                     |
    3 Readiness         start a stopped VM -> poll the gates: VM running, Entra
-                       joined, Intune enrolled, required apps, MDE, AVD Available
+                       joined, AVD Available, and (when enabled) Intune
+                       enrolled or compliant, required apps, MDE
                                     |
    4 Assign            start a stopped VM -> add the user to the access group ->
                        grant roles -> wait for Available -> assign the desktop
@@ -91,28 +92,32 @@ Notes on the design:
   `workload` list. Passing `ritmSysId` loads the ServiceNow variable group
   and turns on the callback stages. Without it, the build has no ServiceNow
   dependency.
-- **Later stages trust only validated values.** ValidateRequest publishes the
-  normalized RITM, UPN, and host name as output variables. Every later stage
-  reads those, never the raw parameters.
-- **Artifacts.** Provision publishes `session-host-what-if.json`, the ARM
-  what-if result. Readiness publishes `readiness.json` and adds a gate table
-  to the run summary. Both are written even when the build fails.
+- **Later stages use validated values.** ValidateRequest publishes the
+  normalized RITM, UPN, and host name as output variables, and later stages
+  read those. Two exceptions use the raw parameters: the run name, and the
+  OnFailure ServiceNow callback, which takes the raw sys_id so a failure in
+  validation is still reported.
+- **Artifacts.** Provision publishes `avd-session-host-provision-<host>`,
+  which holds `session-host-what-if.json`, the ARM what-if result. Readiness
+  publishes `avd-session-host-readiness-<host>`, which holds `readiness.json`
+  and `readiness-summary.md`, and adds the gate table to the run summary. Both
+  artifacts are published even when the build fails; each JSON file is in
+  it only if its step got far enough to write it.
 
 ## 4. Scripts and templates
 
-Every script under `scripts/` and `infra/` runs in PowerShell 7 on the
-pipeline agent. Every mutating script supports `-WhatIf`.
+Every script under `scripts/` runs in PowerShell 7 on the pipeline agent. Every mutating script supports `-WhatIf`.
 
 ### 4.1 Pipeline scripts
 
 | Script | Role | Safety checks |
 |---|---|---|
 | [Test-AvdProvisionRequest.ps1](../scripts/Test-AvdProvisionRequest.ps1) | Validates the request. Derives the host name `AVD<RITM digits>`, so no requester can choose a name. A host name sent by ServiceNow must match the derived one exactly | Read-only. Accepts only allow-listed characters (apostrophes are rejected in UPNs) |
-| [New-AvdSessionHost.ps1](../scripts/New-AvdSessionHost.ps1) | Resolves the user, picks the image, reuses or renews the token, runs ARM what-if, deploys `session-host.bicep`, sets the disk tier. On an existing VM, prints a "Resume:" summary and reruns only the extensions that did not succeed | Tenant must match. User must exist and be enabled. An existing VM must carry the same RITM and user tags. Any Delete or Recreate in what-if blocks the deployment. Incremental mode only. The generated local admin password is never stored or logged |
+| [New-AvdSessionHost.ps1](../scripts/New-AvdSessionHost.ps1) | Resolves the user, picks the image, reuses or renews the token, runs ARM what-if, deploys `session-host.bicep`, sets the disk tier when one is configured. On an existing VM, prints a "Resume:" summary and reruns only the extensions that did not succeed | Tenant must match. User must exist and be enabled. An existing VM must carry the same RITM and user tags. Any Delete or Recreate in what-if blocks the deployment. Incremental mode only. The generated local admin password is never stored or logged |
 | [Set-AvdSessionHostPowerState.ps1](../scripts/Set-AvdSessionHostPowerState.ps1) | Starts a stopped VM (`Running`) or deallocates one (`Deallocated`). First waits for an ARM deployment that is still running and for a power transition to finish | VM tags must match the request. With `Running`, a mismatch fails the build; with `Deallocated`, the VM is reported and skipped. A missing VM is not an error |
 | [Wait-AvdReadiness.ps1](../scripts/Wait-AvdReadiness.ps1) | Polls the gates until all pass or the timeout ends. The gates are: VM running, Entra join, Intune enrollment or compliance, required apps, MDE, AVD Available | Read-only apart from Run Command, which runs a fixed inventory script. An Intune record must match the joined device's ID, so a stale record with the same name cannot pass |
-| [Add-AvdUserToAccessGroup.ps1](../scripts/Add-AvdUserToAccessGroup.ps1) | Adds the user to the workload's Entra access group | Works only on a group the pipeline's service principal owns. Rejects dynamic, on-premises-synced, and role-assignable groups. Skipped when no group is configured |
-| [Set-AvdPersonalDesktopAssignment.ps1](../scripts/Set-AvdPersonalDesktopAssignment.ps1) | Grants the end-user roles (Direct mode), grants the VM's self-deallocate role, waits up to 20 minutes for Available, then assigns the desktop and allows new sessions | Fails when the host is assigned to someone else. A rerun with nothing to change writes nothing |
+| [Add-AvdUserToAccessGroup.ps1](../scripts/Add-AvdUserToAccessGroup.ps1) | Adds the user to the workload's Entra access group | Rejects groups that are not security groups, and dynamic, on-premises-synced, and role-assignable groups. Graph refuses changes to a group the pipeline's service principal does not own. Skipped when no group is configured |
+| [Set-AvdPersonalDesktopAssignment.ps1](../scripts/Set-AvdPersonalDesktopAssignment.ps1) | Grants the end-user roles (Direct mode), grants the VM's self-deallocate role, waits up to 20 minutes for Available, then assigns the desktop and allows new sessions | Fails when the host is assigned to someone else. Role grants that already exist are skipped; the assignment itself is sent on every run |
 | [Set-AvdDrainMode.ps1](../scripts/Set-AvdDrainMode.ps1) | Turns on drain mode for a failed host, so nobody can sign in | VM tags must match; otherwise the host is skipped. A host that was never registered is reported, not an error |
 | [Update-ServiceNowRitm.ps1](../scripts/Update-ServiceNowRitm.ps1) | Writes the status, host name, and a work note to one RITM | Changes only the configured status, host-name, and work-note fields |
 
@@ -128,7 +133,7 @@ pipeline agent. Every mutating script supports `-WhatIf`.
 
 | Item | Purpose |
 |---|---|
-| [technician/Start-AvdBuild.ps1](../technician/Start-AvdBuild.ps1) | The technician launcher, run from PowerShell 7 (also compatible with Windows PowerShell 5.1). It checks the input, refuses a duplicate RITM, previews the run, then queues it |
+| [technician/Start-AvdBuild.ps1](../technician/Start-AvdBuild.ps1) | The technician launcher, run from PowerShell 7 (also compatible with Windows PowerShell 5.1). It checks the input, previews the run, then queues it. It refuses a RITM with a run in progress, or one that already succeeded unless `-Force` is given; a RITM whose earlier run failed can be queued again |
 | [servicenow/Queue-AvdPipeline.js](../servicenow/Queue-AvdPipeline.js) | Flow Designer action that queues the pipeline from ServiceNow |
 | [endpoint/](../endpoint/) | The Intune Remediations scripts for idle self-deallocation (PowerShell 5.1, run in the guest) |
 | [examples/Invoke-AvdDryRun.example.ps1](../examples/Invoke-AvdDryRun.example.ps1) | Runs Provision's checks and the real ARM what-if from your own session, always with `-WhatIf` |
@@ -144,8 +149,9 @@ pipeline agent. Every mutating script supports `-WhatIf`.
 | Pipeline run | `<RITM>-<yyyyMMdd>.<n>` | `RITM0012345-20261201.1` |
 | Variable group | `avd-prod-<workload>` | `avd-prod-finance` |
 
-Every resource the template creates carries these tags. They are listed last
-in the merge, so additional tags cannot override them:
+The VM and the NIC carry these tags. The OS disk and the extensions do not.
+The template merges them last, so the template's optional `tags` parameter
+cannot override them; the pipeline does not pass that parameter:
 
 | Tag | Value | Used for |
 |---|---|---|
@@ -164,8 +170,9 @@ build or hands the VM to another request.
 ### 6.1 Failure
 
 When any stage fails, or the run is cancelled or times out, OnFailure runs.
-Each of its steps uses `always()`, so every step runs even in a cancelled
-run. The steps are:
+Its steps run even in a cancelled run, and a step that fails does not stop
+the next. Deallocate and drain are skipped when validation failed, because
+there is no host name yet. The steps are:
 
 1. **Deallocate the VM.** This first waits for an ARM deployment that is
    still running, because cancelling a run does not stop a deployment it
@@ -189,10 +196,9 @@ already exists:
   - An extension that failed or never finished gets a new tag,
     `rerun-<timestamp>`, so it runs again.
   - The log prints one "Resume:" line per extension.
-- Group membership, role grants, and the assignment are idempotent: a step
-  with nothing left to do writes nothing.
-- A successful Assign sets `allowNewSession=true`, which lifts the drain from
-  the earlier failure.
+- Group membership and role grants that already exist are skipped.
+- Assign sends the assignment again with `allowNewSession=true`, which lifts
+  the drain from the earlier failure.
 
 "Rerun failed stages" in Azure DevOps also works for a transient failure.
 However, it reuses the original run's commit, not the latest code on `main`.
@@ -203,23 +209,28 @@ pool), or the host name already belongs to another RITM. Fix the cause first.
 
 ## 7. Decommissioning
 
-Unused desktops are removed by a usage-gated process that runs outside this
-pipeline:
+Unused desktops are removed by the daily idle reclaim pipeline, which is
+separate from this one. See [RECLAIM-PROCESS.md](RECLAIM-PROCESS.md).
 
 1. A desktop that has not been used for **30 days** triggers an email to the
    user and their manager, asking them to sign in to the desktop.
 2. If nobody signs in within **7 days** of that email, the desktop is
-   decommissioned automatically.
+   decommissioned automatically. This removes the session host, the user's
+   access, the Intune and Entra records, the CMDB CI, and the VM with its
+   OS disk and NIC.
+
+The build pipeline itself still deletes nothing.
 
 ## 8. Limits
 
 - **Image version.** When `AVD_GALLERY_IMAGE_VERSION_ID` is empty, the build
   uses the newest usable gallery image version, so two builds can get
-  different images. Pin a version in the variable group when builds must
+  different images. Marketplace mode always uses the latest image. Pin a version in the variable group when builds must
   match, and update the pin when a new image is approved.
 - **OS disk size.** The build never resizes the disk of an existing VM. A
   rerun keeps the VM's current size even when the workload's
-  `AVD_OS_DISK_SIZE_GB` has changed.
+  `AVD_OS_DISK_SIZE_GB` has changed. The performance tier is different: a
+  rerun sets it whenever `AVD_OS_DISK_PERFORMANCE_TIER` names one.
 
 ## 9. Changing the build
 
@@ -227,9 +238,11 @@ pipeline:
 2. Make the change, with Pester tests for any script that changes Azure,
    Entra, or Intune, and a regression test for any bug fix.
 3. Run the validation commands from the README.
-4. Open a pull request. CI Validate and a reviewer must pass.
+4. Open a pull request. CI Validate must pass and a reviewer must approve
+   (branch policy, deployment guide step 9).
 5. For a change to a template or to Provision:
-   - first run `examples/Invoke-AvdDryRun.ps1` against a test RITM, and check
+   - first run your filled-in copy of
+     `examples/Invoke-AvdDryRun.example.ps1` against a test RITM, and check
      that the what-if shows only the expected creates;
    - after merging, make the first production run a test RITM with a test
      user (deployment guide, step 12).

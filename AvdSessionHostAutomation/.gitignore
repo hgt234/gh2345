@@ -13,6 +13,11 @@ examples/Invoke-AvdDryRun.ps1
 
 # Run output that can contain tenant, subscription, device, or user identifiers
 avd-readiness*.json
+# Idle reclaim run records: VM names, UPNs, managers
+reclaim-plan*.json
+reclaim-notice*.json
+reclaim-decom*.json
+reclaim-summary*.md
 readiness*.json
 session-host-what-if*.json
 *.parameters.json

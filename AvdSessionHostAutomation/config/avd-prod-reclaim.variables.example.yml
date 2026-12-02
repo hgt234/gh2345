@@ -1,0 +1,50 @@
+# Create one Azure DevOps variable group named avd-prod-reclaim. It holds the
+# idle-reclaim settings shared by every workload; a workload's own
+# avd-prod-<workload> group may define any of these names to override them.
+# See docs/RECLAIM-PROCESS.md and DEPLOYMENT-GUIDE.md, "Idle reclaim".
+variables:
+  # Connection both reclaim pipelines run on: the shared subscription
+  # Contributor connection. It must be in this group, which the pipeline
+  # links at pipeline level. Azure DevOps resolves service connection names
+  # when it compiles the run, before stage-level groups (the per-workload
+  # avd-prod-<workload> groups) are available, so a connection named only
+  # there fails with "references service connection ... which could not be
+  # found" (lab finding, 2026-12-02).
+  AVD_RECLAIM_SERVICE_CONNECTION: sc-avd-prod-deploy
+  # Days without a session host heartbeat before a desktop is flagged.
+  AVD_RECLAIM_IDLE_DAYS: '30'
+  # Days between the notice email and decommission.
+  AVD_RECLAIM_NOTICE_DAYS: '7'
+  # Lifetime flag count at which the notice escalates: the escalation
+  # template is used and the EUC mailbox is copied.
+  AVD_RECLAIM_CAMPER_THRESHOLD: '3'
+  # Most new flags (notices) per workload per run. The rest wait a day. Keeps
+  # the first run on a large estate within mailbox sending limits.
+  AVD_RECLAIM_MAX_NEW_FLAGS_PER_RUN: '50'
+  # Most decommissions per workload per run (circuit breaker).
+  AVD_RECLAIM_MAX_DECOM_PER_RUN: '10'
+  # 'false' keeps the Intune and Entra device records (for example in a lab
+  # without Intune). Undefined means true.
+  AVD_RECLAIM_DELETE_DEVICES: 'true'
+  # Graph (default) or Smtp.
+  #   Graph: sendMail as AVD_RECLAIM_SENDER. The connection's identity needs
+  #          Mail.Send, limited to that mailbox with Exchange RBAC for
+  #          Applications (SERVICE-ACCOUNTS-AND-PERMISSIONS.md).
+  #   Smtp:  an internal relay. Credentials come from Key Vault secrets
+  #          avd-reclaim-smtp-username and avd-reclaim-smtp-password (leave
+  #          both empty for an anonymous relay). The agent must reach the relay.
+  AVD_RECLAIM_MAIL_MODE: Graph
+  AVD_RECLAIM_SENDER: avd-notices@example.test
+  # EUC or service desk mailbox: escalations, unassigned and leaver desktops,
+  # and the daily digest. Strongly recommended; without it a notice for a
+  # desktop with no reachable owner cannot be sent, so it is never removed.
+  AVD_RECLAIM_EUC_MAILBOX: euc-team@example.test
+  # 'true' blind-copies the EUC mailbox on every notice.
+  AVD_RECLAIM_BCC_EUC: 'false'
+  # One plain-text sentence at the end of every notice.
+  AVD_RECLAIM_SUPPORT_TEXT: 'Questions? Contact the service desk and quote the desktop name above.'
+  # Smtp mode only.
+  AVD_RECLAIM_KEY_VAULT_NAME: ''
+  AVD_RECLAIM_SMTP_SERVER: ''
+  AVD_RECLAIM_SMTP_PORT: '25'
+  AVD_RECLAIM_SMTP_USE_SSL: 'true'

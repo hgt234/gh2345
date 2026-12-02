@@ -1313,9 +1313,21 @@ Describe 'Infrastructure safety' {
         $deployRole | Should -Match ([regex]::Escape("'Microsoft.Compute/virtualMachines/deallocate/action'"))
     }
 
-    It 'access roles grant no delete action or network write' {
-        $script:access | Should -Not -Match '/delete'
+    It 'access roles grant no delete action except conditioned role-assignment removal, and no network write' {
+        # Idle reclaim removes the grants the build made; nothing else may be deleted.
+        $deletes = @([regex]::Matches($script:access, "'[^']*/delete'") | ForEach-Object Value | Sort-Object -Unique)
+        $deletes | Should -Be @("'Microsoft.Authorization/roleAssignments/delete'")
         $script:access | Should -Not -Match 'Microsoft\.Network/virtualNetworks/[^''"]*write'
+    }
+
+    It 'access roles constrain role-assignment deletes to the roles and principal types the build grants' {
+        $script:access | Should -Match ([regex]::Escape("var assignmentCondition = '`${writeCondition} AND `${deleteCondition}'"))
+        $deleteCondition = [regex]::Match($script:access, '(?m)^var deleteCondition = .*$').Value
+        $deleteCondition | Should -Match ([regex]::Escape("@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {`${assignableRoleIds}}"))
+        $deleteCondition | Should -Match ([regex]::Escape("@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {`${selfDeallocateRoleName}}"))
+        $deleteCondition | Should -Not -Match '@Request\['
+        # Every role holding the delete action carries the condition.
+        @([regex]::Matches($script:access, "'Microsoft.Authorization/roleAssignments/delete'\r?\n")).Count | Should -Be @([regex]::Matches($script:access, 'condition: assignmentCondition')).Count
     }
 
     It 'access roles limit role assignment to the two AVD roles for users' {

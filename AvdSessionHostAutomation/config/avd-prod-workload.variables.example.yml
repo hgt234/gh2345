@@ -78,3 +78,16 @@ variables:
   AVD_DEPLOYMENT_SERVICE_CONNECTION: sc-avd-prod-deploy
   AVD_READINESS_SERVICE_CONNECTION: sc-avd-prod-readiness
   AVD_ASSIGNMENT_SERVICE_CONNECTION: sc-avd-prod-assignment
+  # Idle reclaim (pipelines/azure-pipelines-avd-reclaim.yml). See
+  # docs/RECLAIM-PROCESS.md.
+  #   Report:  plan and summary only; nothing changes. Start every workload here.
+  #   Notify:  tag idle desktops, email users and managers, clear on use. No deletion.
+  #   Enforce: Notify, plus decommission desktops whose notice period has passed.
+  # Undefined or '' means Report.
+  AVD_RECLAIM_MODE: Report
+  # The reclaim connection is AVD_RECLAIM_SERVICE_CONNECTION in the
+  # avd-prod-reclaim group, not here: see that file.
+  # LAB ONLY. 'true' lets the reclaim pipeline's asOfDate parameter simulate
+  # a run date, which can shorten a notice period. Leave undefined or 'false'
+  # in every production group.
+  AVD_RECLAIM_ALLOW_DATE_OVERRIDE: 'false'

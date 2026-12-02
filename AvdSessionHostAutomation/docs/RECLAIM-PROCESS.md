@@ -1,0 +1,328 @@
+# Idle desktop reclaim and decommission
+
+How unused personal desktops built by the provision pipeline are found,
+warned about, and removed. This is the decommission side of
+[BUILD-PROCESS.md](BUILD-PROCESS.md).
+
+Pipelines:
+- [azure-pipelines-avd-reclaim.yml](../pipelines/azure-pipelines-avd-reclaim.yml) runs daily on a schedule.
+- [azure-pipelines-avd-reclaim-exempt.yml](../pipelines/azure-pipelines-avd-reclaim-exempt.yml) is run by hand to exempt a desktop.
+
+## 1. Scope
+
+| In scope | Never touched |
+|---|---|
+| VMs tagged `ManagedBy=AvdProduction` in a workload's session-host resource group | Any other VM, even in the same resource group |
+| Personal host pools | Pooled host pools (the run refuses them) |
+| The session host, the VM and its OS disk and NIC, the user's grants and access-group membership, the Intune and Entra device records, the ServiceNow CMDB CI | The host pool, application group, workspace, network, or the user account |
+
+## 2. The lifecycle at a glance
+
+```
+          used in the last 30 days
+  +--------------------------------------+
+  |                                      |
+  v                                      |
+ACTIVE --(30 days, no heartbeat)--> FLAGGED --(email sent)--> NOTIFIED
+  ^                                                             |
+  |          signs in at any point before decommission         |
+  +---------------- flag cleared, ReclaimTagCount kept ---------+
+                                                                |
+                               7 days pass, still unused         |
+                                                                v
+                                                          DECOMMISSIONED
+                                                        (day after expiry)
+
+EXEMPT (technician, up to 90 days): skipped; any flag is cancelled.
+```
+
+One run a day, at 06:00 UTC. Each workload runs as its own stage, all in
+parallel, and a failure in one workload does not affect the others. Each
+stage has four steps:
+
+| Step | Script | Changes anything? |
+|---|---|---|
+| Plan | [Get-AvdReclaimPlan.ps1](../scripts/Get-AvdReclaimPlan.ps1) | No. Writes `reclaim-plan.json` with one decision per VM |
+| Notice | [Invoke-AvdReclaimNotice.ps1](../scripts/Invoke-AvdReclaimNotice.ps1) | Tags and email (Notify and Enforce modes) |
+| Decommission | [Remove-AvdReclaimedSessionHost.ps1](../scripts/Remove-AvdReclaimedSessionHost.ps1) | Deletes (Enforce mode only) |
+| Report | [Send-AvdReclaimReport.ps1](../scripts/Send-AvdReclaimReport.ps1) | Run summary on the build page; digest email to EUC |
+
+The plan, results, and summary are published as the run artifact
+`reclaim-<workload>-<attempt>`.
+
+## 3. The activity signal
+
+A desktop counts as used on the date of its session host's
+`lastHeartBeat`, or today if it has a live session. If it has never sent a
+heartbeat, the VM's creation time is used instead.
+
+The heartbeat shows the AVD agent was running, not that a person signed in.
+It works as a usage signal here because idle desktops are always
+deallocated:
+- the guest self-deallocate task powers them off, and
+- Start VM on Connect starts them again only when the user connects.
+
+A running agent therefore means someone connected. Two consequences:
+- **Anything that starts a VM counts as use.** A rebuild rerun, or a
+  technician starting the VM in the portal, clears a flag. That errs on the
+  side of keeping the desktop.
+- **A VM left running looks used.** If self-deallocate is ever turned off
+  for a workload, this signal stops working for that workload.
+
+Cost per run, per workload: one host pool read, one paged session-host list,
+and one paged VM list. Graph is called only for desktops that get an email,
+in `$batch` calls of 20 users.
+
+## 4. State: tags on the VM
+
+The reclaim run has no database. Its state is these tags on each VM, and
+technicians can read them in the portal.
+
+| Tag | Example | Meaning |
+|---|---|---|
+| `ReclaimTaggedOn` | `2026-11-20` | Date flagged as idle (UTC) |
+| `ReclaimNotifiedOn` | `2026-11-20` | Date the notice was sent. **Written only after the send succeeds.** No decommission happens without it |
+| `ReclaimExpireOn` | `2026-11-27` | Last day of the notice period. Decommission happens on a later run |
+| `ReclaimTagCount` | `3` | How many times this desktop has ever been flagged. Never reset |
+| `ReclaimLastClearedOn` | `2026-11-22` | Last time a flag was cleared because the desktop was used |
+| `ReclaimExemptUntil` | `2027-01-15` | Exempt through this date |
+| `ReclaimExemptReason` | `INC0012345; tech@contoso.com; 2026-11-20; Parental leave` | Ticket, requester, date, reason |
+
+Tags are written with Merge and Delete, never Replace, so the build's own
+tags (`ManagedBy`, `RITM`, `RequestedFor`, ...) are never touched.
+
+## 5. Decisions
+
+`Get-AvdReclaimDecision` in [AvdReclaim.Common.ps1](../scripts/AvdReclaim.Common.ps1)
+makes every decision. It is a pure function, and every row of this table
+has a Pester test.
+
+| Situation | Decision |
+|---|---|
+| No `ManagedBy=AvdProduction` tag | Skip |
+| `ReclaimExemptUntil` is today or later | Skip |
+| `ReclaimExemptUntil` has passed or cannot be read | Exemption tags removed, then evaluated normally |
+| Not flagged, last used fewer than 30 days ago | Nothing |
+| Not flagged, last used 30 or more days ago | **Flag** and send the notice |
+| Flagged, and used on or after the flag date | **Clear** the flag and keep the count |
+| Flagged, notice never sent successfully | **Retry** the notice |
+| Flagged and notified, today is on or before the expiry | Nothing (waiting) |
+| Flagged and notified, today is after the expiry | **Decommission** |
+| `ReclaimTaggedOn` is not a `yyyy-MM-dd` date | Clear. A corrupt flag never leads to a delete |
+| No session host registered | Skip, unless it is a due decommission that already removed the session host on an earlier run |
+
+The notice period is never shortened. The expiry is the later of
+`ReclaimExpireOn` and `ReclaimNotifiedOn` + 7 days, so changing the tag by
+hand cannot bring a deletion forward.
+
+## 6. Notices
+
+| Owner state (Graph) | To | Cc |
+|---|---|---|
+| Active user | User | Manager (if any) |
+| User disabled | Manager, or the EUC mailbox if there is no manager | EUC mailbox |
+| User deleted | Manager if known, else the EUC mailbox | EUC mailbox |
+| No assigned user | EUC mailbox | |
+| Flag count reached the camper threshold | as above | as above, plus the EUC mailbox |
+
+- **Templates:** [reclaim-notice.html](../templates/reclaim-notice.html), and
+  [reclaim-escalation.html](../templates/reclaim-escalation.html) for
+  campers. The subject comes from each template's `<title>`. Every inserted
+  value is HTML-encoded. A template with an unfilled `{{Placeholder}}` is
+  refused, so it cannot be sent.
+- **Failed sends:** a lookup or send that fails marks that desktop Failed.
+  `ReclaimNotifiedOn` is not written, and the next run retries. A desktop
+  is never removed without a successful notice.
+- **Volume cap:** at most `AVD_RECLAIM_MAX_NEW_FLAGS_PER_RUN` new flags per
+  workload per run, longest idle first. The rest are reported as Deferred
+  and wait a day. This spreads the first run on a large estate and keeps
+  the sender mailbox within Exchange sending limits.
+
+## 7. Decommission
+
+The decommission step runs only in Enforce mode. Before acting on a host it
+reads the VM and session host again and re-runs the decision on that fresh
+data. A user who signed in, or a technician who exempted the host, after
+the plan was written always wins. A VM that is running is skipped.
+
+| # | Step | If it fails |
+|---|---|---|
+| 1 | Drain (`allowNewSession=false`) | Host stops; retried next run |
+| 2 | Remove the session host from the pool | Host stops; retried next run |
+| 3 | Remove VM-scoped grants: Virtual Machine User Login, self-deallocate role | Warning; the grant is left orphaned, the run continues |
+| 4a | Remove the user's Desktop Virtualization User grant on the app group (Direct mode) | Warning; the run continues |
+| 4b | Remove the user from the workload access group | Host stops; retried next run |
+| 5 | Delete the Intune managed device (matched to the Entra device ID) | Host stops; retried next run |
+| 6 | Delete the Entra device | Host stops; retried next run |
+| 7 | Set the ServiceNow CMDB CI to Retired | Host stops; retried next run. No CI, or several with that name: warning, nothing changed |
+| 8 | Delete the VM. The OS disk and NIC go with it (`deleteOption=Delete`, set by the build) | Host stops; retried next run |
+| 9 | Work note on the original RITM | Warning |
+
+- **Steps 4a and 4b** run only when the user has no other desktop built by
+  this automation anywhere in the subscription, so access shared across
+  workloads is kept.
+- **Order:** the VM is deleted last on purpose. Its tags are the only work
+  queue, so while it exists the next run sees it as still due and finishes
+  the remaining steps. Every step treats "already gone" (404) as done.
+- **Circuit breaker:** at most `AVD_RECLAIM_MAX_DECOM_PER_RUN` decommissions
+  per workload per run. A fault in the usage signal cannot remove the whole
+  estate in one day.
+- **Not covered:** VM backups in a Recovery Services vault are kept, and
+  still cost money, after the VM is deleted. Stop protection separately if
+  the desktops are backed up.
+
+## 8. Modes and rollout
+
+`AVD_RECLAIM_MODE` is set in each workload's variable group.
+
+| Mode | Tags | Email | Deletes |
+|---|---|---|---|
+| `Report` (default) | No | No | No. The run summary shows what would happen |
+| `Notify` | Yes | Yes | No |
+| `Enforce` | Yes | Yes | Yes |
+
+Recommended rollout per workload:
+1. **Report for a week.** Check that the summary's Flag list matches the
+   desktops you expect to be unused.
+2. **Notify for at least one notice period.** Watch the clears and the
+   replies.
+3. **Enforce.**
+
+To stop deletions immediately, set the workload back to `Notify`.
+
+## 9. Campers
+
+`ReclaimTagCount` counts every flag and is never reset by use. It rises each
+time someone lets a desktop go idle for 30 days and then signs in only to
+keep it. The pipeline acts on the count in three ways:
+- At `AVD_RECLAIM_CAMPER_THRESHOLD` (default 3), the notice switches to the
+  escalation template and copies the EUC mailbox.
+- The run summary lists every desktop at or over the threshold.
+- So does the EUC digest email.
+
+Signing in still clears the flag. What happens to a camper's desktop is a
+human decision.
+
+## 10. Exemptions
+
+A technician runs **AVD reclaim exempt** (azure-pipelines-avd-reclaim-exempt.yml)
+with the workload, host name, days (1-90), ticket number, and reason.
+- It sets `ReclaimExemptUntil` and `ReclaimExemptReason`, and clears any
+  current flag, which cancels a pending decommission.
+- The daily run skips the desktop through that date and removes the
+  exemption tags the day after.
+- `ReclaimTagCount` is kept.
+- Days `0` ends an exemption early.
+
+## 11. Failure handling and reruns
+
+- **Partial failures:** a step that fails for one desktop is recorded on
+  that desktop. Its result is Failed, the task ends as
+  "succeeded with issues", and the other desktops carry on. A setup error
+  stops that workload's stage only: no sender for a pending notice, a
+  pooled host pool, or bad settings.
+- **Reruns:** rerunning a run, or the next day's run, is safe. Every change
+  is idempotent and every decision is made again from live data.
+- **Where to look:** the build summary page, then the `reclaim-decom.json`
+  step ledger in the artifact.
+
+## 12. Permissions
+
+The pipelines run on the shared subscription Contributor connection
+(`AVD_RECLAIM_SERVICE_CONNECTION`). Contributor covers every ARM call,
+including the deletes. On top of Contributor, the identity needs:
+
+| Need | For | Where requested |
+|---|---|---|
+| `Mail.Send` (Graph, application), limited to the sender mailbox with Exchange RBAC for Applications | Notices and digest (Graph mode) | [SERVICE-ACCOUNTS-AND-PERMISSIONS.md](SERVICE-ACCOUNTS-AND-PERMISSIONS.md) |
+| `Device.ReadWrite.All`, `DeviceManagementManagedDevices.ReadWrite.All` (Graph, application) | Steps 5-6 | same |
+| Owner of the workload access group (already held for the build) | Step 4b | same |
+| `roleAssignments/delete` in the two ABAC-constrained Assign roles ([access.bicep](../infra/access.bicep)) | Steps 3 and 4a | Redeploy access.bicep |
+| Key Vault Secrets User on the vault | SMTP mode only | same |
+| ServiceNow integration user may update the CMDB CI `install_status` and RITM `work_notes` | Steps 7 and 9 | same |
+
+## 13. Configuration
+
+Shared values go in the `avd-prod-reclaim` group
+([example](../config/avd-prod-reclaim.variables.example.yml)). A workload's
+own group can define any of the same names to override them, except
+`AVD_RECLAIM_SERVICE_CONNECTION`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AVD_RECLAIM_MODE` (workload group) | `Report` | See section 8 |
+| `AVD_RECLAIM_SERVICE_CONNECTION` (**reclaim group only**) | | Connection both reclaim pipelines use. It cannot go in a workload group: ADO resolves connection names before stage-level groups load |
+| `AVD_RECLAIM_IDLE_DAYS` | 30 | Days unused before flagging |
+| `AVD_RECLAIM_NOTICE_DAYS` | 7 | Notice period |
+| `AVD_RECLAIM_CAMPER_THRESHOLD` | 3 | Flag count that escalates |
+| `AVD_RECLAIM_MAX_NEW_FLAGS_PER_RUN` | 50 | Notice cap per workload per run |
+| `AVD_RECLAIM_MAX_DECOM_PER_RUN` | 10 | Decommission cap per workload per run |
+| `AVD_RECLAIM_DELETE_DEVICES` | `true` | `true` deletes the Intune and Entra records; `EntraOnly` deletes only the Entra device (a tenant without Intune, where the Intune API cannot be called); `false` keeps both |
+| `AVD_RECLAIM_ALLOW_DATE_OVERRIDE` (workload group) | `false` | **Lab only.** `true` lets the pipeline's `asOfDate` parameter simulate the run date. A simulated future date shortens notice periods, so never set it in production; without it a run given a date fails at the Plan step |
+| `AVD_RECLAIM_MAIL_MODE` | `Graph` | `Graph` or `Smtp` |
+| `AVD_RECLAIM_SENDER` | | Sender mailbox |
+| `AVD_RECLAIM_EUC_MAILBOX` | | Escalations, ownerless notices, digest |
+| `AVD_RECLAIM_BCC_EUC` | `false` | Blind-copy EUC on every notice |
+| `AVD_RECLAIM_SUPPORT_TEXT` | | Last sentence of every notice |
+| `AVD_RECLAIM_KEY_VAULT_NAME`, `AVD_RECLAIM_SMTP_*` | | SMTP mode. The vault holds secrets `avd-reclaim-smtp-username` and `avd-reclaim-smtp-password` |
+| `SN_CMDB_TABLE`, `SN_CMDB_RETIRED_FIELD`, `SN_CMDB_RETIRED_VALUE` (ServiceNow group) | `cmdb_ci_computer`, `install_status`, `7` | CMDB retirement. Confirm the value for your instance in `sys_choice` |
+
+## 14. Lab validation (2026-12-02)
+
+The full lifecycle was run through Azure DevOps on a workload identity
+federation connection, against a fresh session host. Lab details:
+- the host was built by the unchanged `session-host.bicep`, with `mdmId`
+  empty because the lab tenant has no Intune;
+- the connection had Contributor on the lab resource groups only, plus the
+  `access.bicep` roles;
+- mail was sent through Graph, scoped to one mailbox with RBAC for
+  Applications.
+
+Simulated dates came from the guarded `asOfDate` parameter, and simulated
+activity from setting `ReclaimTaggedOn` back to the day before.
+
+| Scenario | Result |
+|---|---|
+| Report, real date | `None`; nothing changed |
+| Flag (simulated 31 days idle) | Tags written; notice sent through Graph to the user, manager on Cc |
+| Activity after the flag | Flag cleared; `ReclaimTagCount` kept; `ReclaimLastClearedOn` set |
+| Third flag | Escalation template; EUC on Cc; listed under the campers table |
+| Exemption set, honoured, ended (days 0), expired | Each as designed; the expired exemption was removed and the host flagged again |
+| Enforce with the VM running | Skipped on the fresh re-check; nothing changed |
+| Enforce on the expiry day | `None` |
+| Enforce the day after expiry | All steps done (list below); the after snapshot shows nothing left |
+| Rerun | No-op |
+| `asOfDate` with the override not allowed | Refused at Plan; nothing changed |
+
+The decommission removed:
+- the session host;
+- both VM-scoped grants;
+- the user's Desktop Virtualization User grant;
+- the access group membership;
+- the Entra device;
+- the VM with its OS disk and NIC.
+
+**Questions this settled:**
+- **Manager lookup.** `$expand=manager` on an app-only user read with
+  `User.Read.All` works. The Graph "List manager" page says otherwise.
+- **Entra device delete.** App-only `DELETE /devices/{id}` with
+  `Device.ReadWrite.All` works; no directory role was needed.
+- **Role-assignment deletes.** The ABAC delete clause in `access.bicep`
+  works. Contributor alone cannot delete role assignments, so these deletes
+  ran under the conditioned role.
+- **Sending.** RBAC for Applications with no Entra consent: sending worked
+  within about 30 minutes of the grant.
+
+**Defects found and fixed:**
+- **Connection name.** A service connection named in the stage-level
+  workload group fails at compile time. `AVD_RECLAIM_SERVICE_CONNECTION`
+  now lives in `avd-prod-reclaim`.
+- **Publish after a failed Plan.** When Plan failed, the publish step
+  failed too. The summary step now creates the folder and writes a note.
+
+**Still not run live:**
+- The Intune record delete (the lab tenant has no Intune).
+- The ServiceNow CMDB retire and RITM note. Confirm the `install_status`
+  value for Retired on your instance.
+- A device in a restricted-management administrative unit, which needs a
+  role scoped to that unit.

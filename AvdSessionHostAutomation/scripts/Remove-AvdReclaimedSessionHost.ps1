@@ -1,0 +1,427 @@
+#Requires -Version 7.2
+
+<#
+.SYNOPSIS
+    Decommissions the personal desktops whose reclaim notice period has passed.
+
+.DESCRIPTION
+    Acts only on plan entries with Action Decommission, and only in Enforce
+    mode. Before touching a host it reads the VM and session host again and
+    re-runs the same decision on the fresh data, so a user who signed in after
+    the plan was written, or a technician who exempted the host, wins. A host
+    that is running or has a session is skipped.
+
+    Steps, in order. The VM is deleted last on purpose: its reclaim tags are
+    the only work queue, so if any earlier step fails the VM stays, the next
+    run sees it as still due, and the remaining steps run again. Every step is
+    idempotent; a 404 counts as already done.
+      1. Drain the session host (allowNewSession=false).
+      2. Remove the session host from the host pool.
+      3. Remove the VM-scoped role assignments this automation granted
+         (Virtual Machine User Login to the user, the self-deallocate role to
+         the VM's identity). Non-fatal: a missing delete permission leaves an
+         orphaned assignment, reported as a warning.
+      4. When the user has no other desktop built by this automation in the
+         subscription: remove their Desktop Virtualization User grant on the
+         application group (Direct mode, non-fatal), and their membership of
+         the workload access group (fatal, since it grants access).
+      5. Delete the Intune managed device, matched to the Entra device ID.
+      6. Delete the Entra device.
+      7. Retire the ServiceNow CMDB CI (when ServiceNow is configured).
+      8. Delete the VM. The build sets deleteOption=Delete on the OS disk and
+         NIC, so Azure removes them with the VM. A disk or NIC without that
+         option is deleted explicitly after the VM is gone.
+      9. Add a work note to the original RITM (non-fatal).
+
+    The number of decommissions per run is capped (MaxDecomPerRun). Hosts over
+    the cap wait for the next run. This is a circuit breaker: a fault in the
+    usage signal cannot delete the whole estate in one run.
+
+    With -WhatIf every read and re-check runs and nothing is changed.
+
+.PARAMETER PlanPath
+    Plan JSON from Get-AvdReclaimPlan.ps1.
+
+.PARAMETER ResultPath
+    Where to write the per-host step ledger.
+
+.PARAMETER Mode
+    Report, Notify, or Enforce. Only Enforce deletes anything.
+
+.PARAMETER DesktopAppGroupName
+    Desktop application group in the host pool's resource group.
+
+.PARAMETER UserAccessMode
+    Direct or Group, as for the build. Direct mode removes the user's
+    Desktop Virtualization User grant on the application group.
+
+.PARAMETER AccessGroupId
+    Workload access group object ID, or empty.
+
+.PARAMETER SelfDeallocateRoleId
+    Self-deallocate role definition GUID, or empty.
+
+.PARAMETER DeleteDevices
+    'true' (default) deletes the Intune and Entra device records. 'EntraOnly'
+    deletes only the Entra device, for a tenant without Intune, where the
+    Intune API cannot be called. 'false' keeps both.
+
+.PARAMETER MaxDecomPerRun
+    Most decommissions per run. Default 10.
+
+.PARAMETER ServiceNowInstanceUrl
+    ServiceNow instance URL. Empty skips the ServiceNow steps.
+
+.PARAMETER CmdbTable
+    CMDB table holding the computer CI. Default cmdb_ci_computer.
+
+.PARAMETER CmdbRetiredField
+    Field set on retirement. Default install_status.
+
+.PARAMETER CmdbRetiredValue
+    Value meaning Retired. Default 7. Check sys_choice on the instance.
+
+.PARAMETER VmDeletePolls
+    Polls (30 seconds apart) to wait for a VM deletion. Default 30.
+
+.EXAMPLE
+    ./Remove-AvdReclaimedSessionHost.ps1 -PlanPath ./reclaim-plan.json -Mode Enforce -DesktopAppGroupName vdag-prod -AccessGroupId $groupId -WhatIf
+
+.NOTES
+    Session Hosts - Delete: https://learn.microsoft.com/rest/api/desktopvirtualization/session-hosts/delete
+    Delete a VM and its resources: https://learn.microsoft.com/azure/virtual-machines/delete
+    Delete device: https://learn.microsoft.com/graph/api/device-delete
+    Delete managedDevice: https://learn.microsoft.com/graph/api/intune-devices-manageddevice-delete
+    Remove group member: https://learn.microsoft.com/graph/api/group-delete-members
+    Role assignments - Delete by ID: https://learn.microsoft.com/rest/api/authorization/role-assignments/delete-by-id
+#>
+[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword', 'ServiceNowPassword', Justification = 'The value arrives from a protected Azure DevOps secret variable; a SecureString parameter adds no protection in a non-interactive step.')]
+param(
+    [Parameter(Mandatory)][string]$PlanPath,
+    [string]$ResultPath = (Join-Path $PWD 'reclaim-decom.json'),
+    [string]$Mode = 'Report',
+    [Parameter(Mandatory)][string]$DesktopAppGroupName,
+    [string]$UserAccessMode = 'Direct',
+    [string]$AccessGroupId = '',
+    [string]$SelfDeallocateRoleId = '',
+    [string]$DeleteDevices = 'true',
+    [string]$MaxDecomPerRun = '10',
+    [string]$ServiceNowInstanceUrl = '',
+    [string]$ServiceNowClientId = '',
+    [string]$ServiceNowClientSecret = '',
+    [string]$ServiceNowUserName = '',
+    [string]$ServiceNowPassword = '',
+    [string]$CmdbTable = 'cmdb_ci_computer',
+    [string]$CmdbRetiredField = 'install_status',
+    [string]$CmdbRetiredValue = '7',
+    [ValidateRange(1, 120)][int]$VmDeletePolls = 30
+)
+
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'AvdReclaim.Common.ps1')
+
+$vmUserLoginRoleId = 'fb879df8-f326-4884-b1cf-06f3ad86be52'
+$desktopUserRoleId = '1d18fff3-a72a-46b5-b4a9-0b38a3cd7e63'
+$guidPattern = '\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z'
+
+$Mode = ConvertFrom-AdoMacro $Mode
+if (-not $Mode) { $Mode = 'Report' }
+if ($Mode -inotin @('Report', 'Notify', 'Enforce')) { throw "Mode '$Mode' is not valid. Use Report, Notify, or Enforce." }
+$UserAccessMode = ConvertFrom-AdoMacro $UserAccessMode
+if (-not $UserAccessMode) { $UserAccessMode = 'Direct' }
+if ($UserAccessMode -inotin @('Direct', 'Group')) { throw "UserAccessMode '$UserAccessMode' is not valid. Use Direct or Group." }
+$AccessGroupId = ConvertFrom-AdoMacro $AccessGroupId
+if ($AccessGroupId -and $AccessGroupId -notmatch $guidPattern) { throw "AccessGroupId '$AccessGroupId' is not a group object ID (GUID)." }
+$SelfDeallocateRoleId = ConvertFrom-AdoMacro $SelfDeallocateRoleId
+if ($SelfDeallocateRoleId -and $SelfDeallocateRoleId -notmatch $guidPattern) { throw "SelfDeallocateRoleId '$SelfDeallocateRoleId' is not a role-definition GUID." }
+$deviceMode = ConvertFrom-AdoMacro $DeleteDevices
+if (-not $deviceMode) { $deviceMode = 'true' }
+if ($deviceMode -inotin @('true', 'false', 'EntraOnly')) { throw "DeleteDevices '$deviceMode' is not valid. Use true, false, or EntraOnly." }
+$deviceCleanup = $deviceMode -ine 'false'
+$intuneCleanup = $deviceMode -ieq 'true'
+$maxDecom = 10
+$capText = ConvertFrom-AdoMacro $MaxDecomPerRun
+if ($capText -and (-not [int]::TryParse($capText, [ref]$maxDecom) -or $maxDecom -lt 0 -or $maxDecom -gt 500)) {
+    throw "MaxDecomPerRun '$capText' must be a whole number from 0 to 500."
+}
+$ServiceNowInstanceUrl = (ConvertFrom-AdoMacro $ServiceNowInstanceUrl).TrimEnd('/')
+$CmdbTable = ConvertFrom-AdoMacro $CmdbTable
+$CmdbRetiredField = ConvertFrom-AdoMacro $CmdbRetiredField
+$CmdbRetiredValue = ConvertFrom-AdoMacro $CmdbRetiredValue
+if (-not $CmdbTable) { $CmdbTable = 'cmdb_ci_computer' }
+if (-not $CmdbRetiredField) { $CmdbRetiredField = 'install_status' }
+if (-not $CmdbRetiredValue) { $CmdbRetiredValue = '7' }
+foreach ($name in $CmdbTable, $CmdbRetiredField) {
+    if ($name -notmatch '\A[a-z0-9_]+\z') { throw "ServiceNow table or field name '$name' is not valid." }
+}
+
+$plan = Get-Content -LiteralPath $PlanPath -Raw -Encoding utf8 | ConvertFrom-Json -Depth 20
+$today = ConvertTo-AvdReclaimDate -Value ([string]$plan.asOfDate)
+if (-not $today) { throw "Plan '$PlanPath' has no valid asOfDate." }
+$subscriptionId = [string]$plan.subscriptionId
+$hostPoolId = [string]$plan.hostPoolId
+$platformResourceGroupId = ($hostPoolId -split '/providers/')[0]
+$appGroupId = "$platformResourceGroupId/providers/Microsoft.DesktopVirtualization/applicationGroups/$DesktopAppGroupName"
+$arm = $script:AvdArmUrl
+$graph = "$script:AvdGraphUrl/v1.0"
+
+$due = @($plan.hosts | Where-Object Action -EQ 'Decommission' | Sort-Object VmName)
+$selected = @($due | Select-Object -First $maxDecom)
+$deferred = @($due | Select-Object -Skip $maxDecom)
+$results = [System.Collections.Generic.List[object]]::new()
+Write-Output "Mode $Mode. Due for decommission: $($due.Count); this run: $(if ($Mode -eq 'Enforce') { $selected.Count } else { 0 }); cap $maxDecom."
+
+function Add-HostResult {
+    param($Decision, [string]$Outcome, [string]$Detail, $Steps = @())
+    $results.Add([pscustomobject]@{
+        vmName = $Decision.VmName
+        assignedUser = $Decision.AssignedUser
+        ritm = $Decision.Ritm
+        tagCount = $Decision.TagCount
+        outcome = $Outcome
+        detail = $Detail
+        steps = @($Steps)
+    })
+    Write-Output ("  {0,-12} {1,-16} {2}" -f $Outcome, $Decision.VmName, $Detail)
+}
+
+function Test-OtherDesktop {
+    # True when the user has another VM built by this automation anywhere in
+    # the subscription (any workload). Access shared across workloads must
+    # survive the decommission of one desktop.
+    param([Parameter(Mandatory)][string]$Upn, [Parameter(Mandatory)][string]$VmId)
+    $filter = [Uri]::EscapeDataString("tagName eq 'RequestedFor' and tagValue eq '$($Upn.Replace("'", "''"))'")
+    $resources = Get-AvdPagedValue -Resource Arm -Uri "$arm/subscriptions/$subscriptionId/resources?`$filter=$filter&api-version=2021-04-01"
+    $others = @($resources | Where-Object {
+        [string]$_.type -ieq 'Microsoft.Compute/virtualMachines' -and
+        [string]$_.id -ine $VmId -and
+        (Get-TagValue -Resource $_ -Name 'ManagedBy') -ceq 'AvdProduction'
+    })
+    return $others.Count -gt 0
+}
+
+function Remove-ScopedRoleAssignment {
+    # Deletes assignments made exactly at Scope (not inherited) whose role is
+    # in RoleId, optionally for one principal.
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    param([Parameter(Mandatory)][string]$Scope, [Parameter(Mandatory)][string[]]$RoleId, [string]$PrincipalId)
+    $filter = if ($PrincipalId) { "principalId eq '$PrincipalId'" } else { 'atScope()' }
+    $assignments = Get-AvdPagedValue -Resource Arm -Uri "$arm$Scope/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&`$filter=$([Uri]::EscapeDataString($filter))"
+    $removed = 0
+    foreach ($assignment in $assignments) {
+        $assignmentScope = [string](Get-ObjectProperty -InputObject $assignment -Path 'properties.scope')
+        $roleDefinition = ([string](Get-ObjectProperty -InputObject $assignment -Path 'properties.roleDefinitionId') -split '/')[-1]
+        if ($assignmentScope -ine $Scope -or $roleDefinition -inotin $RoleId) { continue }
+        if (-not $PSCmdlet.ShouldProcess($Scope, "Delete role assignment '$([string]$assignment.name)' ($roleDefinition)")) { continue }
+        [void](Invoke-AvdRest -Method DELETE -Uri "$arm$([string]$assignment.id)?api-version=2022-04-01" -Resource Arm -AllowNotFound)
+        $removed++
+    }
+    return $removed
+}
+
+foreach ($decision in $deferred) {
+    $outcome = if ($Mode -eq 'Enforce') { 'Deferred' } else { 'WouldDo' }
+    Add-HostResult -Decision $decision -Outcome $outcome -Detail "Over the cap of $maxDecom decommissions per run; the next run picks it up."
+}
+
+foreach ($decision in $selected) {
+    if ($Mode -ne 'Enforce') {
+        Add-HostResult -Decision $decision -Outcome 'WouldDo' -Detail "$Mode mode: would decommission. $($decision.Reason)"
+        continue
+    }
+    $steps = [System.Collections.Generic.List[object]]::new()
+    function Add-Step([string]$Name, [string]$Outcome, [string]$Detail = '') {
+        $steps.Add([pscustomobject]@{ step = $Name; outcome = $Outcome; detail = $Detail })
+    }
+    $vmId = [string]$decision.VmId
+    $vmName = [string]$decision.VmName
+    try {
+        # --- Re-check on fresh data -------------------------------------
+        $vm = Invoke-AvdRest -Method GET -Uri "$arm${vmId}?api-version=2024-07-01&`$expand=instanceView" -Resource Arm -AllowNotFound
+        if (-not $vm) {
+            Add-HostResult -Decision $decision -Outcome 'Skipped' -Detail 'The VM no longer exists.'
+            continue
+        }
+        $sessionHost = $null
+        if ($decision.SessionHostId) {
+            $sessionHost = Invoke-AvdRest -Method GET -Uri "$arm$($decision.SessionHostId)?api-version=2024-04-03" -Resource Arm -AllowNotFound
+        }
+        $fresh = Get-AvdReclaimDecision -Vm $vm -SessionHost $sessionHost -Today $today `
+            -IdleDays ([int]$plan.settings.idleDays) -NoticeDays ([int]$plan.settings.noticeDays) -CamperThreshold ([int]$plan.settings.camperThreshold)
+        if ($fresh.Action -ne 'Decommission') {
+            Add-HostResult -Decision $decision -Outcome 'Skipped' -Detail "State changed since the plan: now $($fresh.Action) ($($fresh.Reason))"
+            continue
+        }
+        $powerState = [string](@(Get-ObjectProperty -InputObject $vm -Path 'properties.instanceView.statuses') |
+            Where-Object { [string]$_.code -like 'PowerState/*' } | Select-Object -First 1 | ForEach-Object { $_.code })
+        if ($powerState -inotin @('PowerState/deallocated', 'PowerState/stopped')) {
+            Add-HostResult -Decision $decision -Outcome 'Skipped' -Detail "The VM is '$powerState'; only a stopped VM is decommissioned."
+            continue
+        }
+
+        if (-not $PSCmdlet.ShouldProcess($vmName, 'Decommission: remove the session host, access, device records, CMDB CI, and delete the VM, OS disk, and NIC')) {
+            Add-HostResult -Decision $decision -Outcome 'WouldDo' -Detail "Would decommission. $($fresh.Reason)"
+            continue
+        }
+
+        $upn = [string]$fresh.AssignedUser
+        $userId = ''
+        $hasOtherDesktop = $true
+        if ($upn) {
+            $user = Invoke-AvdRest -Method GET -Uri "$graph/users/$([Uri]::EscapeDataString($upn))?`$select=id" -Resource Graph -AllowNotFound
+            $userId = [string](Get-ObjectProperty -InputObject $user -Path 'id')
+            $hasOtherDesktop = Test-OtherDesktop -Upn $upn -VmId $vmId
+        }
+
+        # --- 1-2. Session host --------------------------------------------
+        if ($sessionHost) {
+            [void](Invoke-AvdRest -Method PATCH -Uri "$arm$([string]$sessionHost.id)?api-version=2024-04-03" -Resource Arm -Body @{ properties = @{ allowNewSession = $false } } -AllowNotFound)
+            Add-Step 'Drain' 'Done'
+            # force=true only matters if a session appeared; the VM is
+            # stopped, so none can be active.
+            [void](Invoke-AvdRest -Method DELETE -Uri "$arm$([string]$sessionHost.id)?api-version=2024-04-03&force=true" -Resource Arm -AllowNotFound)
+            Add-Step 'RemoveSessionHost' 'Done'
+        }
+        else { Add-Step 'RemoveSessionHost' 'AlreadyDone' }
+
+        # --- 3. VM-scoped role assignments (non-fatal) ---------------------
+        $vmRoles = @($vmUserLoginRoleId)
+        if ($SelfDeallocateRoleId) { $vmRoles += $SelfDeallocateRoleId }
+        try {
+            $count = Remove-ScopedRoleAssignment -Scope $vmId -RoleId $vmRoles -Confirm:$false
+            Add-Step 'RemoveVmRoleAssignments' 'Done' "$count removed"
+        }
+        catch {
+            Add-Step 'RemoveVmRoleAssignments' 'Warning' "Left as orphaned assignments: $($_.Exception.Message)"
+            Write-Warning "${vmName}: VM role assignments were not removed and will be orphaned. $($_.Exception.Message)"
+        }
+
+        # --- 4. User access, only when this was their last desktop ---------
+        if (-not $upn) { Add-Step 'RemoveUserAccess' 'Skipped' 'No assigned user.' }
+        elseif ($hasOtherDesktop) { Add-Step 'RemoveUserAccess' 'Skipped' "$upn has another desktop." }
+        elseif (-not $userId) { Add-Step 'RemoveUserAccess' 'Skipped' "$upn no longer exists in Entra." }
+        else {
+            if ($UserAccessMode -eq 'Direct') {
+                try {
+                    $count = Remove-ScopedRoleAssignment -Scope $appGroupId -RoleId @($desktopUserRoleId) -PrincipalId $userId -Confirm:$false
+                    Add-Step 'RemoveDesktopUserRole' 'Done' "$count removed"
+                }
+                catch {
+                    Add-Step 'RemoveDesktopUserRole' 'Warning' $_.Exception.Message
+                    Write-Warning "${vmName}: the Desktop Virtualization User grant for $upn was not removed. $($_.Exception.Message)"
+                }
+            }
+            if ($AccessGroupId) {
+                # /$ref removes the membership only; without it Graph would
+                # delete the user object itself.
+                [void](Invoke-AvdRest -Method DELETE -Uri "$graph/groups/$AccessGroupId/members/$userId/`$ref" -Resource Graph -AllowNotFound)
+                Add-Step 'RemoveAccessGroupMember' 'Done'
+            }
+        }
+
+        # --- 5-6. Intune and Entra device records -------------------------
+        if ($deviceCleanup) {
+            $nameFilter = [Uri]::EscapeDataString("displayName eq '$vmName'")
+            $devices = @(Get-AvdPagedValue -Resource Graph -Uri "$graph/devices?`$filter=$nameFilter&`$select=id,deviceId,displayName,trustType" |
+                Where-Object { [string]$_.displayName -ceq $vmName -and [string]$_.trustType -ieq 'AzureAd' })
+            $deviceIds = @($devices | ForEach-Object { [string]$_.deviceId })
+            if ($intuneCleanup) {
+                $managedFilter = [Uri]::EscapeDataString("deviceName eq '$vmName'")
+                $managed = @(Get-AvdPagedValue -Resource Graph -Uri "$graph/deviceManagement/managedDevices?`$filter=$managedFilter&`$select=id,deviceName,azureADDeviceId" |
+                    Where-Object { $deviceIds -icontains [string]$_.azureADDeviceId })
+                foreach ($record in $managed) {
+                    [void](Invoke-AvdRest -Method DELETE -Uri "$graph/deviceManagement/managedDevices/$([string]$record.id)" -Resource Graph -AllowNotFound)
+                }
+                Add-Step 'DeleteIntuneDevice' 'Done' "$($managed.Count) removed"
+            }
+            else { Add-Step 'DeleteIntuneDevice' 'Skipped' 'DeleteDevices is EntraOnly.' }
+            foreach ($device in $devices) {
+                [void](Invoke-AvdRest -Method DELETE -Uri "$graph/devices/$([string]$device.id)" -Resource Graph -AllowNotFound)
+            }
+            Add-Step 'DeleteEntraDevice' 'Done' "$($devices.Count) removed"
+        }
+        else { Add-Step 'DeleteDevices' 'Skipped' 'Device cleanup is turned off.' }
+
+        # --- 7. ServiceNow CMDB CI ----------------------------------------
+        $snHeaders = $null
+        if ($ServiceNowInstanceUrl) {
+            $snHeaders = Get-ServiceNowHeader -InstanceUrl $ServiceNowInstanceUrl -ClientId $ServiceNowClientId -ClientSecret $ServiceNowClientSecret -UserName $ServiceNowUserName -Password $ServiceNowPassword
+            $query = [Uri]::EscapeDataString("name=$vmName")
+            $cis = @((Invoke-RestMethod -Method Get -Headers $snHeaders -Uri "$ServiceNowInstanceUrl/api/now/table/${CmdbTable}?sysparm_query=$query&sysparm_fields=sys_id,name,$CmdbRetiredField&sysparm_limit=5").result |
+                Where-Object { [string]$_.name -ieq $vmName })
+            if ($cis.Count -eq 1) {
+                if ([string]$cis[0].$CmdbRetiredField -ne $CmdbRetiredValue) {
+                    $ciBody = @{ $CmdbRetiredField = $CmdbRetiredValue } | ConvertTo-Json -Compress
+                    [void](Invoke-RestMethod -Method Patch -Headers $snHeaders -ContentType 'application/json' -Body $ciBody -Uri "$ServiceNowInstanceUrl/api/now/table/$CmdbTable/$([string]$cis[0].sys_id)")
+                }
+                Add-Step 'RetireCmdbCi' 'Done'
+            }
+            elseif ($cis.Count -eq 0) {
+                Add-Step 'RetireCmdbCi' 'Warning' "No CI named '$vmName' in $CmdbTable."
+                Write-Warning "${vmName}: no CMDB CI found in $CmdbTable; retire it by hand if it exists under another name."
+            }
+            else {
+                Add-Step 'RetireCmdbCi' 'Warning' "$($cis.Count) CIs named '$vmName'; none changed."
+                Write-Warning "${vmName}: several CMDB CIs share this name; none was retired automatically."
+            }
+        }
+        else { Add-Step 'RetireCmdbCi' 'Skipped' 'ServiceNow is not configured.' }
+
+        # --- 8. VM, then any disk or NIC not set to delete with it ----------
+        $leftovers = @()
+        $osDisk = Get-ObjectProperty -InputObject $vm -Path 'properties.storageProfile.osDisk'
+        if ($osDisk -and [string](Get-ObjectProperty -InputObject $osDisk -Path 'deleteOption') -ine 'Delete') {
+            $leftovers += [string](Get-ObjectProperty -InputObject $osDisk -Path 'managedDisk.id')
+        }
+        foreach ($nic in @(Get-ObjectProperty -InputObject $vm -Path 'properties.networkProfile.networkInterfaces')) {
+            if ($nic -and [string](Get-ObjectProperty -InputObject $nic -Path 'properties.deleteOption') -ine 'Delete') { $leftovers += [string]$nic.id }
+        }
+        [void](Invoke-AvdRest -Method DELETE -Uri "$arm${vmId}?api-version=2024-07-01" -Resource Arm -AllowNotFound)
+        $gone = $false
+        for ($poll = 0; $poll -lt $VmDeletePolls; $poll++) {
+            if (-not (Invoke-AvdRest -Method GET -Uri "$arm${vmId}?api-version=2024-07-01" -Resource Arm -AllowNotFound)) { $gone = $true; break }
+            Start-Sleep -Seconds 30
+        }
+        if (-not $gone) { throw "The VM was still being deleted after $VmDeletePolls polls; the next run finishes it." }
+        Add-Step 'DeleteVm' 'Done' 'OS disk and NIC deleted with the VM (deleteOption=Delete).'
+        foreach ($resourceId in $leftovers | Where-Object { $_ }) {
+            $apiVersion = if ($resourceId -match '/networkInterfaces/') { '2024-05-01' } else { '2024-03-02' }
+            [void](Invoke-AvdRest -Method DELETE -Uri "$arm${resourceId}?api-version=$apiVersion" -Resource Arm -AllowNotFound)
+            Add-Step 'DeleteLeftover' 'Done' $resourceId
+        }
+
+        # --- 9. RITM work note (non-fatal) ----------------------------------
+        if ($snHeaders -and $fresh.Ritm) {
+            try {
+                $query = [Uri]::EscapeDataString("number=$($fresh.Ritm)")
+                $ritm = @((Invoke-RestMethod -Method Get -Headers $snHeaders -Uri "$ServiceNowInstanceUrl/api/now/table/sc_req_item?sysparm_query=$query&sysparm_fields=sys_id,number&sysparm_limit=1").result) | Select-Object -First 1
+                if ($ritm) {
+                    $note = "Virtual desktop $vmName was decommissioned on $(Format-AvdReclaimDate -Date $today) after the unused-desktop notice period. $($fresh.Reason)"
+                    $noteBody = @{ work_notes = $note } | ConvertTo-Json -Compress
+                    [void](Invoke-RestMethod -Method Patch -Headers $snHeaders -ContentType 'application/json' -Body $noteBody -Uri "$ServiceNowInstanceUrl/api/now/table/sc_req_item/$([string]$ritm.sys_id)")
+                    Add-Step 'RitmWorkNote' 'Done'
+                }
+                else { Add-Step 'RitmWorkNote' 'Warning' "RITM $($fresh.Ritm) was not found." }
+            }
+            catch { Add-Step 'RitmWorkNote' 'Warning' $_.Exception.Message }
+        }
+
+        Add-HostResult -Decision $decision -Outcome 'Done' -Detail "Decommissioned. $($fresh.Reason)" -Steps $steps
+    }
+    catch {
+        Add-HostResult -Decision $decision -Outcome 'Failed' -Detail "Stopped; the VM is kept and the next run retries: $($_.Exception.Message)" -Steps $steps
+    }
+}
+
+$parent = Split-Path -Parent $ResultPath
+if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force -WhatIf:$false -Confirm:$false | Out-Null }
+[ordered]@{ mode = $Mode; asOfDate = [string]$plan.asOfDate; results = @($results) } | ConvertTo-Json -Depth 10 |
+    Set-Content -LiteralPath $ResultPath -Encoding utf8 -WhatIf:$false -Confirm:$false
+
+$failed = @($results | Where-Object outcome -EQ 'Failed')
+if ($failed.Count -gt 0) {
+    Write-Warning "$($failed.Count) decommission(s) failed; see the results file."
+    if ($env:TF_BUILD) { Write-Output '##vso[task.complete result=SucceededWithIssues;]Some decommissions failed.' }
+}

@@ -12,3 +12,9 @@ variables:
   SN_PASSWORD: ''
   SN_STATUS_FIELD: u_avd_build_status
   SN_HOSTNAME_FIELD: u_avd_hostname
+  # Idle reclaim decommission: the CMDB CI with the VM's name in this table is
+  # set to the Retired value. Check the value for your instance in sys_choice
+  # (name=cmdb_ci, element=install_status) before going live.
+  SN_CMDB_TABLE: cmdb_ci_computer
+  SN_CMDB_RETIRED_FIELD: install_status
+  SN_CMDB_RETIRED_VALUE: '7'

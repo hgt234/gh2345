@@ -1,0 +1,65 @@
+# Exempts one personal desktop from idle reclaim for up to 90 days, or ends an
+# exemption (days 0). Cancels a pending decommission. Run by a technician from
+# the Run pipeline panel with a ticket that authorises it. The reason, ticket,
+# requester, and date are stored on the VM in ReclaimExemptReason.
+name: exempt-$(Date:yyyyMMdd)$(Rev:.r)
+
+trigger: none
+pr: none
+
+parameters:
+  - name: workload
+    displayName: Workload
+    type: string
+    default: example-workload
+    values:
+      - example-workload
+  - name: hostName
+    displayName: Host name (for example AVD0012345)
+    type: string
+  - name: days
+    displayName: Days to exempt (1-90; 0 ends an exemption)
+    type: number
+    default: 30
+  - name: ticket
+    displayName: Ticket number (for example INC0012345)
+    type: string
+  - name: reason
+    displayName: Reason
+    type: string
+
+variables:
+  - group: avd-prod-${{ parameters.workload }}
+  - group: avd-prod-reclaim
+
+stages:
+  - stage: Exempt
+    displayName: Set the reclaim exemption
+    jobs:
+      - job: Exempt
+        pool:
+          vmImage: windows-latest
+        steps:
+          - task: AzureCLI@2
+            displayName: Set the exemption on ${{ parameters.hostName }}
+            env:
+              SUBSCRIPTION_ID: $(AVD_SUBSCRIPTION_ID)
+              SESSION_HOST_RESOURCE_GROUP: $(AVD_SESSION_HOST_RESOURCE_GROUP)
+              VM_NAME: ${{ parameters.hostName }}
+              DAYS: ${{ parameters.days }}
+              TICKET: ${{ parameters.ticket }}
+              REASON: ${{ parameters.reason }}
+              REQUESTED_BY: $(Build.RequestedForEmail)
+            inputs:
+              azureSubscription: $(AVD_RECLAIM_SERVICE_CONNECTION)
+              scriptType: pscore
+              scriptLocation: inlineScript
+              inlineScript: |
+                & 'scripts/Set-AvdReclaimExemption.ps1' `
+                  -SubscriptionId $env:SUBSCRIPTION_ID `
+                  -SessionHostResourceGroupName $env:SESSION_HOST_RESOURCE_GROUP `
+                  -VmName $env:VM_NAME.Trim().ToUpperInvariant() `
+                  -Days ([int]$env:DAYS) `
+                  -Ticket $env:TICKET.Trim() `
+                  -Reason $env:REASON `
+                  -RequestedBy $env:REQUESTED_BY

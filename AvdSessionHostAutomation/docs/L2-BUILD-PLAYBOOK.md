@@ -141,8 +141,9 @@ Sign in with your own work account.
 .\Start-AvdBuild.ps1 -Workload <workload> -RitmNumber RITM0012345 -RequestedForUpn jane.doe@contoso.com -WhatIf
 ```
 
-The preview checks the input and confirms that no build is already running
-or finished for this RITM. It also asks Azure DevOps to validate the run.
+The preview checks the input and confirms that no build for this RITM is
+running or has already succeeded. An earlier failed or cancelled run does not
+block a new one. It also asks Azure DevOps to validate the run.
 The output shows `State : NotQueued`.
 
 Check that `HostName`, `RequestedForUpn`, and `Workload` are what you expect.
@@ -154,19 +155,22 @@ If the preview shows an error, see section 6.
 .\Start-AvdBuild.ps1 -Workload <workload> -RitmNumber RITM0012345 -RequestedForUpn jane.doe@contoso.com -Wait
 ```
 
-1. Answer **Y** at the confirmation prompt.
-2. Add a work note to the RITM straight away. Copy the `RunUrl` from the
-   output:
+1. Answer **Y** at the confirmation prompt. From then on the script prints
+   `RITM0012345 is inProgress. Next check in 60 seconds.` every minute.
+2. Add a work note to the RITM straight away:
 
-   > AVD desktop build started for AVD0012345. Run: <RunUrl>
+   > AVD desktop build started for AVD0012345.
 
-3. Leave the window open. The script checks the build every minute and
-   stops when it finishes. Most of the wait is the readiness checks, while
-   Intune enrolls the desktop and installs the base apps. The script gives
-   up after about 4 hours (`-WaitMinutes`, 230 by default).
+3. Leave the window open. The script prints the run's `RunUrl` and
+   `WorkNote` only when it stops waiting. Most of the wait is the readiness
+   checks, while Intune enrolls the desktop and installs the base apps. The
+   script stops waiting after 230 minutes (`-WaitMinutes`) even if the build
+   is still running (section 5.3).
 
-If you have to close the window, the build keeps running in Azure DevOps.
-Open the `RunUrl` to follow it.
+To follow the build in Azure DevOps, or if you have to close the window:
+open **Pipelines > AVD - Provision Session Host** and find the run whose name
+starts with the RITM number, for example `RITM0012345-20261201.1`. Closing
+the window does not stop the build.
 
 ## 5. After the build
 
@@ -194,22 +198,85 @@ starts when the user connects.
 
 ### 5.2 It failed or was cancelled
 
-The script ends with an error and the `WorkNote` says the build failed. The
-pipeline has already done three things:
+The script ends with an error and the `WorkNote` says the build ended
+`failed` or `canceled`. The pipeline's **OnFailure** stage then normally:
 - kept the VM, so it can be investigated;
-- turned on drain mode, so nobody can sign in;
+- turned on drain mode, if the desktop had registered in the host pool, so
+  nobody can sign in;
 - deallocated the VM, so it stops costing money.
+
+Check in the run that the OnFailure stage ran and its steps are green. If a
+step there failed, include that in the escalation.
+
+If the `WorkNote` says the build ended `partiallySucceeded`, the desktop was
+built, but a reporting step had an error. Open the run: if the **Assign**
+stage succeeded, the desktop is ready. Treat it as a success (section 5.1)
+and mention the warning in the work notes.
 
 1. Paste the `WorkNote` into the RITM's work notes.
 2. Open the `RunUrl`, find the red stage and step, and read the last error
    lines.
 3. Find the error in section 6 and follow the action.
 4. When the cause is fixed, **run the same build command again** (section 4,
-   step 3). Do not use `-Force`. The rerun finishes only what is missing: it
-   starts the VM, reruns only the steps that failed, and lifts drain mode
-   when it succeeds.
+   step 3). Do not use `-Force`. The rerun goes through every stage again,
+   but steps that already finished change nothing: it starts the VM, runs
+   again only the VM extensions that did not succeed, repeats the readiness
+   checks, and lifts drain mode when it succeeds.
 5. If the same error happens twice, or the error is not in section 6,
    escalate (section 7).
+
+### 5.3 The wait ended while the build was still running
+
+The `WorkNote` says the build `was still running when the wait ended`, and
+the script ends with an error. This is not a failure. A build can run longer
+than 230 minutes when the readiness checks are slow.
+
+1. Do not run the build again: a second run is refused while the first is in
+   progress.
+2. Follow the run in Azure DevOps (section 4, step 3) until it finishes.
+3. When it succeeds, paste a work note with the run name and continue with
+   section 5.1. When it fails, continue with section 5.2.
+
+### 5.4 Unused-desktop notices and exemptions
+
+A daily pipeline removes desktops nobody uses. How it works:
+[RECLAIM-PROCESS.md](RECLAIM-PROCESS.md). You will see it when a user or
+manager calls about the email.
+
+**Reading a desktop's state.** In the Azure portal, open the VM and select
+**Tags**.
+
+| Tag | What it tells you |
+|---|---|
+| `ReclaimExpireOn` | The desktop is removed after this date unless it is used |
+| `ReclaimNotifiedOn` | When the email went out |
+| `ReclaimTagCount` | How many times it has been flagged as unused, ever |
+| `ReclaimExemptUntil` | Exempt through this date; `ReclaimExemptReason` says why |
+
+**"I still need my desktop."** Tell the user to sign in to it before the
+date in the email. Signing in is enough: the next daily run clears the flag.
+Nothing else is needed.
+
+**The user cannot sign in before the date** (leave, travel). Exempt the
+desktop. This needs a ticket number.
+1. In Azure DevOps, open **AVD - Reclaim Exempt** and select **Run
+   pipeline**.
+2. Enter:
+   - the workload;
+   - the host name (for example `AVD0012345`);
+   - the days (up to 90);
+   - the ticket number;
+   - a short reason.
+3. The run sets `ReclaimExemptUntil` and cancels any pending removal.
+   Paste the run URL into the ticket.
+4. To end an exemption early, run it again with days `0`.
+
+**The desktop was already removed.** It cannot be restored. Raise a new
+build request (section 4).
+
+**Escalation emails.** A desktop flagged 3 or more times gets an escalation
+email, and the EUC team is copied. Handle it through the normal EUC review;
+do not exempt it just to stop the emails.
 
 ## 6. Errors and what to do
 
@@ -232,7 +299,9 @@ SVG over `l2-failure-triage.svg` after any change.
 | `already succeeded in run` | This RITM was already built | Do not rebuild. Check the earlier run. Use `-Force` only when AVD engineering approves it |
 | `No Azure sign-in was found` | Not signed in, or the sign-in expired | Run `az login` again |
 | `Azure DevOps did not accept the credential` | The sign-in expired or has no access to Azure DevOps | Run `az login` again. If it repeats, check your Queue builds permission |
-| `Settings file not found` / `Settings file is missing` | The settings file is missing or damaged | Get a fresh copy from AVD engineering |
+| `Settings file not found` / `Settings file is missing` / `must be the numeric pipeline ID` | The settings file is missing or damaged. Ignore the message's advice to fill in the example file | Get a fresh copy from AVD engineering |
+| `Azure CLI was not found` | Azure CLI is not installed, or PowerShell was opened before it was installed | Install it (section 1.1), then open a new PowerShell window |
+| `Cannot validate argument on parameter 'Workload'` | The workload value has a space or another character that is not allowed | Copy the workload value from section 2 |
 | `did not validate the pipeline preview`, or an HTTP 400 error | Most often a workload name that is not in the pipeline's list | Check the workload name (section 2) |
 | HTTP 401 or 403 | No Queue builds permission | Ask AVD engineering for access |
 
@@ -240,16 +309,17 @@ SVG over `l2-failure-triage.svg` after any change.
 
 | Stage | Message contains | Cause | Action |
 |---|---|---|---|
-| ValidateRequest | `RITM number`, `UPN` | The input does not pass validation | Correct the input and queue again |
-| Provision | `Entra user '...' was not found` / `is disabled` | Wrong UPN, or the account is disabled or not yet created | Confirm the UPN and account with the requester or identity team, then queue again |
+| ValidateRequest | `RITM number`, `UPN` | The input does not pass validation. The script checks the same rules first, so this happens only for builds started from the Run pipeline panel | Correct the input and queue again |
+| Provision or Assign | `Request_ResourceNotFound` (after `Azure CLI failed: az rest`), `Entra user '...' was not found`, or `is disabled` | Wrong UPN, or the account is disabled or not yet created | Confirm the UPN and account with the requester or identity team, then run again |
 | Provision | `already exists but is owned by RITM` | The host name belongs to another request | **Stop.** Escalate. Never change tags on the existing VM |
-| Provision | `Delete or Recreate`, `what-if` | The deployment would change something that already exists | **Stop.** Escalate with the run URL. The `session-host-what-if.json` artifact shows the change |
+| Provision | `what-if contains a delete or recreate operation` | The deployment would delete or replace something that already exists | **Stop.** Escalate with the run URL. The `session-host-what-if.json` artifact shows the change |
+| Provision | `Session-host what-if failed` | Azure could not preview the deployment | Run again once. Escalate if it repeats |
 | Provision | `quota`, `SkuNotAvailable`, `AllocationFailed` | Azure capacity or quota in the region | Wait about 30 minutes and queue again once. Escalate if it repeats |
 | Provision | `ExtendOsVolume`, `AADLoginForWindows`, or `MicrosoftPowershellDSC` with `failed` | A VM extension failed | Queue again once: only the failed extension reruns. Escalate if it fails again |
 | Readiness | `did not become ready within ... Pending checks:` | One of the readiness checks did not pass in time. The list names which | See the next table, then queue again |
 | Assign | `already assigned to` | The desktop is assigned to someone else | **Stop.** Escalate |
 | Assign | `not Available` | The AVD agent did not report Available within 20 minutes | Queue again once. Escalate if it repeats |
-| Assign | An AVD error saying the user already has a session host or assignment in the pool | The user already has a desktop in this host pool | The request is a duplicate. Confirm with the requester; the existing desktop may be what they need. Escalate if a second desktop is really required |
+| Assign | An AVD error saying the user already has a session host or assignment in the pool | The user already has a desktop in this host pool | **Stop.** The request is a duplicate. Confirm with the requester whether the existing desktop meets the need, and put the RITM on hold |
 | Assign | `Graph refused`, `owner of the group` | The pipeline cannot manage the workload's access group | Escalate. This is a configuration problem, not a request problem |
 | Any | `This pipeline needs permission to access a resource` | First use of a resource by the pipeline | Escalate to AVD engineering to click **Permit** |
 
@@ -292,6 +362,9 @@ Include:
 **Do not:**
 - Delete or rename a VM, disk, NIC, or session host, even one that failed.
 - Change the `RITM` or `RequestedFor` tags on any resource.
+- Edit or remove the `Reclaim*` tags by hand. Use the exempt pipeline
+  (section 5.4); a hand edit can never bring a removal forward, but it can
+  hide one.
 - Use `-Force` without AVD engineering's approval.
 - Start a second build while one is running for the same RITM.
 - Build from the Azure DevOps **Run pipeline** panel instead of the script.
@@ -318,5 +391,6 @@ cd C:\Tools\AvdBuild\technician
 | Outcome | RITM action |
 |---|---|
 | Succeeded | Paste the WorkNote, send connection instructions to the user, resolve |
+| Still running when the wait ended | Do not rerun. Follow the run in Azure DevOps until it finishes |
 | Failed, cause fixed | Paste the WorkNote, rerun, paste the new run URL |
 | Failed, escalated | Paste the WorkNote and the escalation details, put the RITM on hold |

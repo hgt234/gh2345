@@ -14,9 +14,13 @@ variable-group values.
 
 The pipeline builds one session host per ServiceNow RITM into infrastructure
 that already exists (subscription, peered VNet and subnet, host pool, desktop
-application group, workspace). Nothing in the runtime path can delete an Azure
-resource, change the network, or reconfigure the host pool beyond renewing its
-registration token.
+application group, workspace). Nothing in the build's runtime path can
+delete an Azure resource, change the network, or reconfigure the host pool
+beyond renewing its registration token.
+
+The separate idle reclaim pipeline ([RECLAIM-PROCESS.md](RECLAIM-PROCESS.md))
+does delete: it decommissions unused desktops. Its additional permissions are
+in [section 2.1](#21-idle-reclaim-additions).
 
 > Conditional Access is out of scope. Do not request, inspect, or change
 > Conditional Access policies for this solution.
@@ -28,7 +32,7 @@ collapse onto the single identity behind the existing connection: it needs
 the union of their API permissions plus the two ABAC-constrained Assign
 roles on top of its Contributor grant.
 
-| Identity | Kind | Azure RBAC (custom, no delete actions) | API permissions (Application, admin consent) | Why it exists |
+| Identity | Kind | Azure RBAC (custom; no resource delete, conditioned role-assignment delete only) | API permissions (Application, admin consent) | Why it exists |
 |---|---|---|---|---|
 | `sc-avd-prod-deploy` | Entra app registration + WIF service connection | `AVD Prod Deploy VMs` (VM resource group), `AVD Prod Join Subnet` (network resource group), `AVD Prod Register Hosts` (host pool resource group) | Microsoft Graph `User.Read.All` | Deploys the VM, NIC, disk, and extensions; joins the existing subnet; gets or renews the host pool registration token; starts a stopped VM on a rerun and deallocates the VM of a failed build |
 | `sc-avd-prod-readiness` | Entra app registration + WIF service connection | `AVD Prod Check VMs` (VM resource group, includes VM Run Command), `AVD Prod Read Hosts` (host pool resource group) | Microsoft Graph `Device.Read.All`, `DeviceManagementManagedDevices.Read.All`; WindowsDefenderATP `Machine.Read.All` only if the MDE gate is enabled | Verifies the VM is running, Entra-joined, Intune-enrolled, has the base apps installed, and is Available in the pool |
@@ -39,6 +43,7 @@ roles on top of its Contributor grant.
 | Technicians | Human Azure DevOps users | None | Azure DevOps `Queue builds` on this pipeline only | Start builds by hand while the ServiceNow automation is behind |
 | Azure Virtual Desktop service principal (app ID `9cdead84-a844-4324-93f2-b2e6bb768d07`) | Microsoft first-party service principal, already in the tenant | Built-in **Desktop Virtualization Power On Contributor** at subscription scope (Microsoft documents that any lower scope breaks Start VM on Connect) | None | Lets the AVD control plane start a deallocated personal host when its user connects (section 8.1) |
 | Session-host VM identity | System-assigned managed identity, already created per VM by the Bicep; the build's Assign stage grants the role | Custom `AVD Prod Self Deallocate` (VM read + deallocate only) at the VM's own scope | None | The Intune-deployed guest task deallocates its own idle VM through IMDS (section 8.3) |
+| Idle reclaim (shared connection) | The same identity as the shared connection | Subscription Contributor (already held) for the deletes; `roleAssignments/delete` in the two Assign roles, under the same ABAC condition as the grants | Microsoft Graph `Mail.Send` limited to one sender mailbox, `Device.ReadWrite.All`, `DeviceManagementManagedDevices.ReadWrite.All`; owner of the access group (already held) | Flags idle desktops, emails users and managers, and decommissions desktops whose notice period has passed (section 2.1) |
 
 All Azure identities authenticate with **workload identity federation**
 (no client secrets to store or rotate) and each service connection is
@@ -61,7 +66,10 @@ script changes are needed.
 **What subscription Contributor already covers:** every ARM call in the
 pipeline - deployments, VM/NIC/disk/extension writes, subnet join, host-pool
 registration-token renewal, VM Run Command, and session-host assign/drain
-writes.
+writes. For idle reclaim it also covers tag writes, session-host removal,
+VM/disk/NIC deletes, and the subscription-wide resource read used to find a
+user's other desktops. It does not cover role-assignment deletes (section
+2.1, item 3).
 
 **What is still missing and must be requested for the identity behind the
 shared connection:**
@@ -125,6 +133,51 @@ shared connection:**
    Vault-linked group, the same identity needs **Key Vault Secrets User** on
    that vault (RBAC vaults) or a get/list access policy. Nothing in the
    current design requires it.
+
+### 2.1 Idle reclaim additions
+
+The idle reclaim pipelines ([RECLAIM-PROCESS.md](RECLAIM-PROCESS.md)) run
+on the same shared connection, set as `AVD_RECLAIM_SERVICE_CONNECTION`.
+Contributor already covers removing the session host, deleting the VM (with
+its OS disk and NIC), and the tag writes. In addition the identity needs:
+
+1. **Graph `Mail.Send` (Application), limited to one mailbox.** Used only in
+   Graph mail mode. Grant it, then limit it to the sender mailbox with
+   [Exchange Online RBAC for Applications](https://learn.microsoft.com/exchange/permissions-exo/application-rbac):
+   - `New-ServicePrincipal` with the Enterprise Application's app ID and
+     object ID.
+   - `New-ManagementScope` with a recipient filter matching the sender
+     mailbox only.
+   - `New-ManagementRoleAssignment -Role "Application Mail.Send"
+     -CustomResourceScope <scope>`.
+
+   **Then remove the tenant-wide Entra admin consent for `Mail.Send`.**
+   Microsoft documents that Entra and Exchange grants are combined (a union),
+   so if the tenant-wide consent stays, the identity can send as any
+   mailbox. Check with `Test-ServicePrincipalAuthorization`. Changes take 30
+   minutes to 2 hours to apply. Application Access Policies are the legacy
+   way to do this; do not use them for new setups.
+2. **Graph `Device.ReadWrite.All` and
+   `DeviceManagementManagedDevices.ReadWrite.All` (Application).** These
+   delete the Entra device and the Intune managed device of a decommissioned
+   desktop. They are tenant-wide, so the code only touches records whose
+   name equals the decommissioned VM's name. Set
+   `AVD_RECLAIM_DELETE_DEVICES` to `false` to keep the records and skip
+   these permissions.
+3. **Role-assignment delete.** Contributor cannot delete role assignments.
+   [access.bicep](../infra/access.bicep) adds
+   `Microsoft.Authorization/roleAssignments/delete` to the two Assign roles,
+   under an ABAC delete clause matching the write clause. The identity can
+   only remove Virtual Machine User Login or Desktop Virtualization User
+   from users, and the self-deallocate role from service principals.
+   Redeploy access.bicep to pick this up. Without it, the decommission
+   still runs and leaves those grants orphaned, with a warning.
+4. **Key Vault Secrets User** on the vault named in
+   `AVD_RECLAIM_KEY_VAULT_NAME`, in SMTP mail mode only.
+5. **ServiceNow** (when enabled): the integration user also needs write on
+   the CMDB CI field named in `SN_CMDB_RETIRED_FIELD` (default
+   `install_status`) in `SN_CMDB_TABLE`, and read on that table and on
+   `sc_req_item` by number.
 
 **What this model costs in safety, stated for the approvers:** Contributor
 can modify or delete anything in the subscription, including the host pools
@@ -244,6 +297,25 @@ consent.
   no Graph write permission is requested (see item 3 of section 2 for the
   test behind this).
 
+### 3.4 Idle reclaim in the least-privilege model
+
+The idle reclaim pipeline deletes things, so in this model it needs its
+own identity and connection (for example `sc-avd-prod-reclaim`), set in
+`AVD_RECLAIM_SERVICE_CONNECTION`. Do not widen the three build identities
+above. The repository ships no custom role for it, because the supported
+path is the shared connection (section 2.1). Build one from this list if
+needed.
+
+| Scope | Actions | Used for |
+|---|---|---|
+| Session-host resource group | `Microsoft.Compute/virtualMachines/read`, `Microsoft.Compute/virtualMachines/delete`, `Microsoft.Compute/disks/read`, `Microsoft.Compute/disks/delete`, `Microsoft.Network/networkInterfaces/read`, `Microsoft.Network/networkInterfaces/delete`, `Microsoft.Resources/tags/read`, `Microsoft.Resources/tags/write` | Reading VMs and their power state; writing reclaim tags; deleting the VM. The OS disk and NIC go with the VM (`deleteOption=Delete`); the disk and NIC actions cover hosts built without that option |
+| Host pool resource group | `Microsoft.DesktopVirtualization/hostPools/read`, `.../hostPools/sessionHosts/read`, `.../hostPools/sessionHosts/write`, `.../hostPools/sessionHosts/delete` | Listing session hosts, draining one, removing it |
+| Both resource groups | `Microsoft.Authorization/roleAssignments/read`, and `Microsoft.Authorization/roleAssignments/delete` under the same ABAC delete clause as [access.bicep](../infra/access.bicep) | Removing the user's VM User Login and Desktop Virtualization User grants, and the VM identity's self-deallocate grant |
+| **Subscription** | `Microsoft.Resources/subscriptions/resources/read` | Checking whether the user has another desktop built by this automation before removing shared access. With only resource-group scope, desktops in other workloads are invisible and shared access would be removed too early |
+
+The Graph permissions, mailbox scope, and group ownership are the same as in
+section 2.1, granted to this identity instead.
+
 ## 4. ServiceNow identities
 
 ### 4.1 Callback OAuth client and integration user
@@ -302,6 +374,12 @@ Technicians additionally need Azure DevOps **Queue builds** on this pipeline
 only - no Azure RBAC at all, because every Azure action runs under the three
 workload identities above.
 
+**Idle reclaim:** the same elevation is needed once more, for each workload
+that uses `access.bicep`. Redeploying it adds the conditioned
+`roleAssignments/delete` to the two Assign roles (section 2.1, item 3).
+Technicians need **Queue builds** on `AVD - Reclaim Exempt` only, and no
+Azure RBAC.
+
 ## 6. Verification checklist
 
 - [ ] (Shared model) the identity behind the existing connection carries the
@@ -319,15 +397,41 @@ workload identities above.
 - [ ] For each workload with `AVD_ACCESS_GROUP_ID` set, the assignment
       identity is an owner of that group (its `ownedObjects` lists the
       group), and the group is an assigned-membership cloud security group.
-- [ ] The eight custom roles contain no delete action
-      (`az role definition list --custom-role-only true` and inspect).
-- [ ] The two assignment roles carry the ABAC condition restricting
-      assignable role IDs and principal type.
+- [ ] The custom roles contain no delete action except
+      `Microsoft.Authorization/roleAssignments/delete` in the two Assign
+      roles (`az role definition list --custom-role-only true` and inspect).
+- [ ] The two assignment roles carry the ABAC condition. Its write clause
+      (`@Request`) and delete clause (`@Resource`) both restrict the role
+      IDs and principal types. `az role assignment list --assignee <sp-object-id> --all`
+      shows `roleAssignments/delete` in the condition of exactly those two
+      assignments.
 - [ ] Run Command and extension write are acknowledged as guest SYSTEM
       execution and their service connections are pipeline-restricted.
 - [ ] The `avd-prod-<workload>` and `avd-prod-servicenow` variable groups are
       authorized only for this pipeline, with secrets marked secret.
 - [ ] The administrator elevation used for `access.bicep` has been removed.
+
+Idle reclaim (section 2.1):
+
+- [ ] **Mail.Send.** It is granted only through Exchange RBAC for
+      Applications.
+      - The app's **API permissions** page shows no admin consent for
+        `Mail.Send`.
+      - `Test-ServicePrincipalAuthorization` reports `InScope True` for the
+        sender mailbox and `False` for any other mailbox.
+- [ ] **Device permissions.** `Device.ReadWrite.All` and
+      `DeviceManagementManagedDevices.ReadWrite.All` appear only if
+      `AVD_RECLAIM_DELETE_DEVICES` uses them (`true`, or `EntraOnly` for the
+      first only).
+- [ ] **Connection variable.** `AVD_RECLAIM_SERVICE_CONNECTION` is in
+      `avd-prod-reclaim`, not in a workload group.
+- [ ] **Pipeline authorization.** `AVD - Idle Reclaim` and
+      `AVD - Reclaim Exempt` are the only pipelines added to the connection
+      and to `avd-prod-reclaim`.
+- [ ] **Date override.** No production `avd-prod-<workload>` group defines
+      `AVD_RECLAIM_ALLOW_DATE_OVERRIDE` (or it is `false`).
+- [ ] **Key Vault.** Key Vault Secrets User exists only in SMTP mode, and
+      only on the reclaim vault.
 
 ## 7. What we are not asking for
 
@@ -339,8 +443,13 @@ Explicitly out of scope for production, in contrast to the POC:
   pipeline only reads the existing Compute Gallery through the deploy
   identity's Compute read. If the gallery lives outside the VM resource
   group, grant the deploy identity **Reader** on the gallery resource group.
-- **No decommission identity and no delete permission anywhere.** Teardown of
-  a desktop is a separate, human-approved process outside this pipeline.
+- **No separate decommission identity.** Idle reclaim runs on the shared
+  connection (section 2.1). Its deletes are limited by code, not RBAC:
+  - only VMs tagged `ManagedBy=AvdProduction`, re-checked on fresh data;
+  - only when stopped, after a notice that was sent successfully;
+  - at most `AVD_RECLAIM_MAX_DECOM_PER_RUN` per workload per day;
+  - workloads are rolled out through Report, then Notify, then Enforce.
+  The build pipeline itself still deletes nothing.
 - **No MDE extension or Defender write access.** MDE onboarding is delivered
   by Intune policy; at most the readiness identity gets read-only
   `Machine.Read.All`, and only if the optional gate is enabled.
@@ -514,8 +623,11 @@ workload using group-based user access with self-deallocate off.
 
 2. Provide a PIM/JIT elevation for <administrator> to deploy infra/access.bicep
    at resource groups <vm-rg>, <host-pool-rg>, <network-rg>, then remove it.
-3. Confirm the eight custom roles created by access.bicep contain no delete
-   action, and the two assignment roles carry the ABAC condition.
+3. Confirm the custom roles created by access.bicep contain no delete
+   action except Microsoft.Authorization/roleAssignments/delete in the two
+   assignment roles, and that both of those carry the ABAC condition, which
+   limits writes and deletes to the AVD end-user roles and the self-deallocate
+   role.
 
 Return role-assignment IDs and scopes. Send no secrets.
 ```
@@ -536,6 +648,12 @@ Organization/project: <organization>/<project>
 4. Branch policy on main: required reviewers for infra/, pipelines/, scripts/,
    endpoint/; no direct pushes.
 5. Grant technicians "Queue builds" on this pipeline only.
+6. Idle reclaim: create pipelines from
+   pipelines/azure-pipelines-avd-reclaim.yml (scheduled, daily) and
+   pipelines/azure-pipelines-avd-reclaim-exempt.yml (manual); create the
+   avd-prod-reclaim variable group from config/; authorize the connection
+   and variable groups for both. Grant technicians "Queue builds" on the
+   exempt pipeline only.
 
 Return pipeline IDs and authorization evidence. Send no secrets.
 ```
@@ -555,7 +673,55 @@ PATCH /api/now/table/sc_req_item/{sys_id}; and an outbound REST Message
 holds a short-lived PAT with Build: Read & execute only, owned by an identity
 with Queue builds on this pipeline only. See servicenow/README.md.
 
+For idle reclaim (decommission), also give the integration user:
+  read on <cmdb-table, default cmdb_ci_computer> (fields sys_id, name,
+  install_status) and on sc_req_item by number;
+  write on install_status of that table (set to Retired) and on work_notes
+  of sc_req_item.
+Confirm the install_status value that means Retired on this instance
+(sys_choice: name=cmdb_ci, element=install_status).
+
 Return nonsecret sys_ids, the client ID, and test results.
+```
+
+### Exchange Online team (idle reclaim, Graph mail mode)
+
+```text
+Request: AVD idle reclaim - send notices from one mailbox
+Tenant: <tenant-id>
+
+1. Create or name a shared mailbox to send unused-desktop notices:
+   <sender-address>.
+2. Use Exchange Online RBAC for Applications to let the application behind
+   service connection <connection-name> (app ID <app-id>, Enterprise
+   Application object ID <sp-object-id>) send as THAT MAILBOX ONLY:
+     New-ServicePrincipal -AppId <app-id> -ObjectId <sp-object-id> -DisplayName "AVD reclaim"
+     New-ManagementScope -Name "AVD reclaim sender" -RecipientRestrictionFilter "PrimarySmtpAddress -eq '<sender-address>'"
+     New-ManagementRoleAssignment -App <app-id> -Role "Application Mail.Send" -CustomResourceScope "AVD reclaim sender"
+3. Make sure NO tenant-wide Entra admin consent for Graph Mail.Send exists on
+   this application. The two grants are combined, so a tenant-wide consent
+   would allow sending as any mailbox.
+4. Return the output of
+     Test-ServicePrincipalAuthorization -Identity <app-id> -Resource <sender-address>
+   and of the same command for one other mailbox, which must be denied.
+
+Note: ExchangeOnlineManagement 3.11 requires PowerShell 7.4.6 or later; on an
+older PowerShell 7 run these in Windows PowerShell 5.1. The grant takes 30
+minutes to 2 hours to apply.
+```
+
+### Entra / Intune team (idle reclaim device cleanup)
+
+```text
+Request: AVD idle reclaim - device record cleanup
+On the application behind service connection <connection-name> (app ID
+<app-id>), add Microsoft Graph APPLICATION permissions with admin consent:
+  Device.ReadWrite.All
+  DeviceManagementManagedDevices.ReadWrite.All
+Used only to delete the Entra device and Intune record of a decommissioned
+AVD desktop whose name matches the deleted VM (AVD<digits>).
+Confirm whether AVD devices sit in a restricted-management administrative
+unit; if so, the app also needs a role scoped to that unit.
 ```
 
 ### Intune team

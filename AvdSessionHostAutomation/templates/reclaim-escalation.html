@@ -1,0 +1,89 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="x-apple-disable-message-reformatting" />
+<title>Action needed: virtual desktop {{HostName}} flagged as unused {{TagCount}} times, removal after {{DecomDate}}</title>
+<!--
+  Escalation variant of reclaim-notice.html, sent when a desktop reaches the
+  camper threshold; the EUC team is copied. Same Outlook (Word engine)
+  constraints: table layout, inline styles, padding on cells, solid colours.
+-->
+</head>
+<body style="margin:0; padding:0; background-color:#f3f4f6;">
+<div style="display:none; font-size:1px; line-height:1px; max-height:0; max-width:0; opacity:0; overflow:hidden; mso-hide:all;">{{HostName}} has been flagged as unused {{TagCount}} times. The desktop support team has been copied.</div>
+<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#f3f4f6" style="background-color:#f3f4f6;">
+  <tr>
+    <td align="center" style="padding:24px 12px;">
+      <table role="presentation" width="600" border="0" cellspacing="0" cellpadding="0" style="width:600px; max-width:600px; background-color:#ffffff; border:1px solid #e5e7eb;">
+        <!-- Header band: amber for escalation -->
+        <tr>
+          <td bgcolor="#b45309" style="background-color:#b45309; padding:20px 32px; font-family:'Segoe UI', Arial, sans-serif; font-size:13px; line-height:18px; color:#ffffff; font-weight:bold; letter-spacing:1px; text-transform:uppercase;">
+            Azure Virtual Desktop Notice
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:32px 32px 8px 32px; font-family:'Segoe UI', Arial, sans-serif; color:#111827;">
+            <p style="margin:0 0 12px 0; font-size:16px; line-height:24px;">Hello {{GreetingName}},</p>
+            <p style="margin:0; font-size:22px; line-height:30px; font-weight:bold;">This desktop has been flagged as unused {{TagCount}} times.</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:8px 32px 24px 32px; font-family:'Segoe UI', Arial, sans-serif; font-size:15px; line-height:23px; color:#374151;">
+            <strong>{{HostName}}</strong> has not been used for {{IdleDays}} days, again. Signing in only to keep a desktop that is not otherwise needed holds capacity and cost that other people need, so the desktop support team has been copied to review whether it is still required.
+          </td>
+        </tr>
+        <!-- Facts card -->
+        <tr>
+          <td style="padding:0 32px 24px 32px;">
+            <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#fffbeb" style="background-color:#fffbeb; border:1px solid #fcd34d;">
+              <tr>
+                <td width="40%" style="padding:12px 16px; font-family:'Segoe UI', Arial, sans-serif; font-size:13px; line-height:18px; color:#6b7280; border-bottom:1px solid #fde68a;">Desktop</td>
+                <td style="padding:12px 16px; font-family:'Segoe UI', Arial, sans-serif; font-size:14px; line-height:18px; color:#111827; font-weight:bold; border-bottom:1px solid #fde68a;">{{HostName}}</td>
+              </tr>
+              <tr>
+                <td width="40%" style="padding:12px 16px; font-family:'Segoe UI', Arial, sans-serif; font-size:13px; line-height:18px; color:#6b7280; border-bottom:1px solid #fde68a;">Assigned to</td>
+                <td style="padding:12px 16px; font-family:'Segoe UI', Arial, sans-serif; font-size:14px; line-height:18px; color:#111827; border-bottom:1px solid #fde68a;">{{UserDisplayName}}</td>
+              </tr>
+              <tr>
+                <td width="40%" style="padding:12px 16px; font-family:'Segoe UI', Arial, sans-serif; font-size:13px; line-height:18px; color:#6b7280; border-bottom:1px solid #fde68a;">Last used</td>
+                <td style="padding:12px 16px; font-family:'Segoe UI', Arial, sans-serif; font-size:14px; line-height:18px; color:#111827; border-bottom:1px solid #fde68a;">{{LastUsed}}</td>
+              </tr>
+              <tr>
+                <td width="40%" style="padding:12px 16px; font-family:'Segoe UI', Arial, sans-serif; font-size:13px; line-height:18px; color:#6b7280; border-bottom:1px solid #fde68a;">Times flagged</td>
+                <td style="padding:12px 16px; font-family:'Segoe UI', Arial, sans-serif; font-size:14px; line-height:18px; color:#b45309; font-weight:bold; border-bottom:1px solid #fde68a;">{{TagCount}}</td>
+              </tr>
+              <tr>
+                <td width="40%" style="padding:12px 16px; font-family:'Segoe UI', Arial, sans-serif; font-size:13px; line-height:18px; color:#6b7280;">Removal after</td>
+                <td style="padding:12px 16px; font-family:'Segoe UI', Arial, sans-serif; font-size:14px; line-height:18px; color:#b91c1c; font-weight:bold;">{{DecomDate}} ({{NoticeDays}} days from today)</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:0 32px 8px 32px; font-family:'Segoe UI', Arial, sans-serif; font-size:15px; line-height:23px; color:#111827;">
+            <strong>Still need it?</strong> Access your virtual desktop before {{DecomDate}} to keep it. If you only need a desktop now and then, please talk to the support team about the alternatives.
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:0 0 16px 0; font-size:1px; line-height:1px;">&nbsp;</td>
+        </tr>
+        <tr>
+          <td style="padding:16px 32px; font-family:'Segoe UI', Arial, sans-serif; font-size:14px; line-height:22px; color:#374151; border-top:1px solid #e5e7eb;">
+            {{SupportText}}
+          </td>
+        </tr>
+      </table>
+      <table role="presentation" width="600" border="0" cellspacing="0" cellpadding="0" style="width:600px; max-width:600px;">
+        <tr>
+          <td style="padding:16px 32px; font-family:'Segoe UI', Arial, sans-serif; font-size:12px; line-height:18px; color:#6b7280; text-align:center;">
+            This message was sent automatically by the virtual desktop service. Managers and the desktop support team receive a copy.
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>

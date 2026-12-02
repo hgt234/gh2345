@@ -24,6 +24,18 @@ After the build, each desktop manages its own power: Start VM on Connect
 powers it on when its user connects, and an Intune-deployed guest task
 deallocates it when idle (see [Power management](#power-management)).
 
+A separate daily **idle reclaim** pipeline handles the end of a desktop's
+life:
+- it flags desktops unused for 30 days and emails the user and their
+  manager;
+- signing in clears the flag;
+- after 7 more unused days it decommissions the desktop: session host, user
+  access, Intune and Entra records, CMDB CI, and the VM with its disk and
+  NIC.
+
+It also counts how often each desktop is flagged, to find users who sign in
+only to keep one. See [docs/RECLAIM-PROCESS.md](docs/RECLAIM-PROCESS.md).
+
 MDE is delivered by Intune, so there is no Defender extension or agent step;
 an optional read-only MDE onboarding gate exists for final acceptance runs.
 
@@ -71,9 +83,12 @@ variable group, so it runs on either model without code changes:
   Recreate, deploys in Incremental mode, and refuses a VM name that exists
   under a different RITM or user.
 - [infra/access.bicep](infra/access.bicep) defines custom roles with **no
-  delete actions**. The assignment identity's ABAC condition permits exactly
-  two kinds of grant: the two end-user roles to users, and the
-  self-deallocate role to each VM's own identity. It cannot grant Owner or
+  resource delete actions**. The only delete is a role-assignment delete,
+  for the idle reclaim's decommission, and it sits under the same ABAC
+  condition as the grants. The assignment identity's ABAC condition permits
+  exactly two kinds of grant (and removal): the two end-user roles to users, and the
+  self-deallocate role to service principals; the build grants that role
+  only to each VM's own identity, on that VM. It cannot grant Owner or
   anything else. The role GUIDs are namespaced so deploying them cannot
   overwrite earlier POC roles of the same name. With
   `AVD_USER_ACCESS_MODE: Group` and self-deallocate off, the build writes no
@@ -91,6 +106,13 @@ variable group, so it runs on either model without code changes:
   limits the pipeline's identity, so these code guards plus restricted
   service-connection authorization and protected YAML are the effective
   controls.
+- The build never deletes. Deletion happens only in the idle reclaim
+  pipeline, and only under these limits:
+  - the workload is in `Enforce` mode;
+  - the VM is tagged `ManagedBy=AvdProduction`;
+  - a notice was sent successfully and its full period has passed;
+  - the VM is stopped, re-checked on fresh data immediately before;
+  - at most `AVD_RECLAIM_MAX_DECOM_PER_RUN` per workload per day.
 - Every mutating script supports `-WhatIf`, and the Pester suite proves
   `-WhatIf` performs zero changes.
 
@@ -109,7 +131,7 @@ Details and rationale in section 8 of
   autoscale was evaluated and rejected: these workloads run 24/7 and
   autoscale only reacts to disconnect/log-off events inside time phases, so
   a running host with zero sessions is never deallocated. Instead,
-  `access.bicep` defines the `AVD Prod Self Deallocate` role (VM read +
+  `access.bicep` defines the `AVD Prod Self Deallocate <workload>` role (VM read +
   deallocate only) and the build's Assign stage grants it to each new VM's
   own system-assigned identity, on that VM only
   (`AVD_SELF_DEALLOCATE_ROLE_ID` in the variable group enables this). It
@@ -127,7 +149,7 @@ Details and rationale in section 8 of
   scheduled run fires, it checks for sessions again before it deallocates.
   It records the outcome, and the next detection run reports it to the
   Intune console. Deallocate, not shutdown, is what stops compute billing.
-  Run it with `-WhatIf` on a host to test the identity and role without
+  Run it with `-WhatIf` on a host to test the identity's access to its VM without
   changing anything. Setup is step 6 of the deployment guide.
 
 ## Folder map
@@ -138,12 +160,17 @@ Details and rationale in section 8 of
 ├── PSScriptAnalyzerSettings.psd1       rules for the pipeline scripts (PowerShell 7)
 ├── README.md
 ├── config/
+│   ├── avd-prod-reclaim.variables.example.yml   idle reclaim mail, thresholds, caps
 │   ├── avd-prod-servicenow.variables.example.yml
 │   └── avd-prod-workload.variables.example.yml
 ├── docs/
 │   ├── BUILD-PROCESS.md                  how the build works, scripts, IaC practices
 │   ├── DEPLOYMENT-GUIDE.md               Azure DevOps setup, pipelines, acceptance
+│   ├── diagrams/
+│   │   ├── l2-failure-triage.drawio      L2 failure flowchart (editable source)
+│   │   └── l2-failure-triage.svg         the same, as shown in the playbook
 │   ├── L2-BUILD-PLAYBOOK.md              manual builds from ServiceNow requests (L2)
+│   ├── RECLAIM-PROCESS.md                idle detection, notices, decommission
 │   └── SERVICE-ACCOUNTS-AND-PERMISSIONS.md   the full access request
 ├── examples/
 │   └── Invoke-AvdDryRun.example.ps1    ARM what-if dry run from your own session (copy, fill, run)
@@ -157,12 +184,20 @@ Details and rationale in section 8 of
 │   └── modules/scoped-role-assignment.bicep
 ├── pipelines/
 │   ├── azure-pipelines-avd-provision.yml   the build
+│   ├── azure-pipelines-avd-reclaim.yml     daily idle reclaim (scheduled)
+│   ├── azure-pipelines-avd-reclaim-exempt.yml   exempt one desktop (technician)
 │   └── ci-validate.yml                     PR validation gate
 ├── scripts/                            pipeline steps (PowerShell 7)
 │   ├── Add-AvdUserToAccessGroup.ps1
+│   ├── AvdReclaim.Common.ps1           shared reclaim functions (dot-sourced)
+│   ├── Get-AvdReclaimPlan.ps1          reclaim: decide per VM (read-only)
+│   ├── Invoke-AvdReclaimNotice.ps1     reclaim: flag, clear, email
 │   ├── New-AvdSessionHost.ps1
+│   ├── Remove-AvdReclaimedSessionHost.ps1   reclaim: decommission
+│   ├── Send-AvdReclaimReport.ps1       reclaim: run summary and EUC digest
 │   ├── Set-AvdDrainMode.ps1
 │   ├── Set-AvdPersonalDesktopAssignment.ps1
+│   ├── Set-AvdReclaimExemption.ps1     reclaim: exempt one desktop
 │   ├── Set-AvdSessionHostPowerState.ps1
 │   ├── Test-AvdProvisionRequest.ps1
 │   ├── Update-ServiceNowRitm.ps1
@@ -174,9 +209,13 @@ Details and rationale in section 8 of
 │   ├── PSScriptAnalyzerSettings.psd1
 │   ├── Start-AvdBuild.ps1
 │   └── Start-AvdBuild.settings.example.json
+├── templates/                          reclaim notice email templates (HTML)
+│   ├── reclaim-escalation.html
+│   └── reclaim-notice.html
 └── tests/
     ├── Invoke-AvdDryRun.Tests.ps1      dry-run template
     ├── Production.Tests.ps1            scripts, pipeline, and Bicep safety
+    ├── Reclaim.Tests.ps1               idle reclaim decisions, notices, decommission
     └── Start-AvdBuild.Tests.ps1        launcher
 ```
 

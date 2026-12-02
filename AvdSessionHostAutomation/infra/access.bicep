@@ -1,6 +1,6 @@
 targetScope = 'subscription'
 
-metadata description = 'Production no-delete roles for one AVD workload whose VMs, host pool, and VNet sit in separate resource groups of one subscription. Deployed once per workload by an administrator; the build pipeline never runs this.'
+metadata description = 'Production roles for one AVD workload (no resource delete; role-assignment delete only for the grants the build makes) whose VMs, host pool, and VNet sit in separate resource groups of one subscription. Deployed once per workload by an administrator; the build pipeline never runs this.'
 
 @description('Short workload name, matching the avd-prod-<workload> variable group.')
 @minLength(1)
@@ -35,9 +35,17 @@ var selfDeallocateRoleName = guid(subscription().id, 'avd-prod', workload, 'Self
 // Limits role-assignment writes to exactly two grants: the two end-user roles
 // to users, and the self-deallocate role to service principals (each VM's own
 // system-assigned identity). This identity cannot grant Owner or anything
-// else. The roles have no delete action, so no delete clause is needed.
+// else.
+//
+// Deletes are limited the same way, so the idle reclaim decommission can
+// remove the grants the build made and nothing else. A delete is judged on
+// the existing assignment, so its clause reads @Resource where the write
+// clause reads @Request; the two are separate clauses joined by AND, as in
+// Microsoft's "Constrain roles and principal types" example.
 // https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples
-var assignmentCondition = '((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/write\'})) OR ((@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${assignableRoleIds}} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'User\'}) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${selfDeallocateRoleName}} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'})))'
+var writeCondition = '((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/write\'})) OR ((@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${assignableRoleIds}} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'User\'}) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${selfDeallocateRoleName}} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'})))'
+var deleteCondition = '((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/delete\'})) OR ((@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${assignableRoleIds}} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'User\'}) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${selfDeallocateRoleName}} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'})))'
+var assignmentCondition = '${writeCondition} AND ${deleteCondition}'
 
 var roleSpecs = [
   {
@@ -114,25 +122,27 @@ var roleSpecs = [
   }
   {
     name: 'Assign VM Login'
-    description: 'Grant Virtual Machine User Login on session hosts. The ABAC condition restricts grants to the two end-user roles for users.'
+    description: 'Grant Virtual Machine User Login on session hosts, and remove it on decommission. The ABAC condition restricts grants and removals to the two end-user roles for users and the self-deallocate role for VM identities.'
     resourceGroupName: sessionHostResourceGroupName
     principalId: assignmentPrincipalId
     condition: assignmentCondition
     actions: [
       'Microsoft.Authorization/roleAssignments/read'
       'Microsoft.Authorization/roleAssignments/write'
+      'Microsoft.Authorization/roleAssignments/delete'
       'Microsoft.Compute/virtualMachines/read'
     ]
   }
   {
     name: 'Assign Desktop'
-    description: 'Grant desktop access, assign the session host, and drain it on failure. The ABAC condition restricts grants to the two end-user roles for users.'
+    description: 'Grant desktop access, assign the session host, and drain it on failure; remove the grant on decommission. The ABAC condition restricts grants and removals to the two end-user roles for users and the self-deallocate role for VM identities.'
     resourceGroupName: hostPoolResourceGroupName
     principalId: assignmentPrincipalId
     condition: assignmentCondition
     actions: [
       'Microsoft.Authorization/roleAssignments/read'
       'Microsoft.Authorization/roleAssignments/write'
+      'Microsoft.Authorization/roleAssignments/delete'
       'Microsoft.DesktopVirtualization/hostPools/read'
       'Microsoft.DesktopVirtualization/hostPools/sessionHosts/read'
       'Microsoft.DesktopVirtualization/hostPools/sessionHosts/write'

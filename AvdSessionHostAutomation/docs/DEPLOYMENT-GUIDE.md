@@ -14,13 +14,16 @@ this guide covers the order and the mechanics.
 
 ## 1. Pipelines to build
 
-Create exactly **two** pipeline definitions. Everything else is either a
-one-time administrative action or a deliberate non-goal.
+Create **two** pipeline definitions for the build, and two more for idle
+reclaim (step 14). Everything else is either a one-time administrative
+action or a deliberate non-goal.
 
 | Pipeline definition | YAML | Runs when | Service connection | Purpose |
 |---|---|---|---|---|
 | **AVD - Provision Session Host** | `pipelines/azure-pipelines-avd-provision.yml` | Queued by a technician (Run pipeline panel or `technician/Start-AvdBuild.ps1`) or by ServiceNow | The shared AVD connection | Builds, checks, and assigns one desktop per RITM |
 | **AVD - CI Validate** | `pipelines/ci-validate.yml` | Automatically on every pull request to `main`, through a branch policy | None | Lint, offline tests, and Bicep compile; deploys nothing |
+| **AVD - Idle Reclaim** | `pipelines/azure-pipelines-avd-reclaim.yml` | Daily at 06:00 UTC (YAML schedule) | The shared AVD connection | Flags unused desktops, emails users and managers, decommissions expired ones (step 14) |
+| **AVD - Reclaim Exempt** | `pipelines/azure-pipelines-avd-reclaim-exempt.yml` | Queued by a technician | The shared AVD connection | Exempts one desktop from reclaim for up to 90 days |
 
 Design notes:
 
@@ -41,7 +44,6 @@ Not built as pipelines, on purpose:
 |---|---|---|
 | Deploy custom roles (`infra/access.bicep`) | Elevated administrator, once per workload, from a workstation or Cloud Shell (step 4.3). Not needed with group-based user access and self-deallocate off | Creating role definitions needs rights the shared Contributor connection does not have, and a standing elevated connection for a once-a-year task is more risk than value |
 | Start VM on Connect role and host-pool setting | One-time administrator action (step 6) | Single assignment, never repeated |
-| Decommission | Separate usage-gated process: 30 days unused triggers an email to the user and manager; 7 days with no use after that, the desktop is decommissioned automatically | Deleting resources is kept out of the build pipeline and its identities |
 
 Candidates to add later, only if the need appears:
 
@@ -236,8 +238,9 @@ those rights, so the branch protection in step 9 covers this too.
    - set `AVD_ACCESS_GROUP_ID` to the access group's object ID from step
      4.4, or `''` to leave group membership to the request workflow;
    - set the OS disk with `AVD_OS_DISK_SKU`, `AVD_OS_DISK_SIZE_GB`, and
-     `AVD_OS_DISK_PERFORMANCE_TIER` (see 5.3). The defaults are Standard SSD,
-     256 GiB, and the baseline tier;
+     `AVD_OS_DISK_PERFORMANCE_TIER` (see 5.3). `AVD_OS_DISK_SKU` must be set
+     (`StandardSSD_LRS` or `Premium_LRS`); an undefined size means 256 GiB,
+     and an undefined or `''` tier means the baseline;
    - set `AVD_REQUIRED_APP_NAMES_JSON` to the exact installed DisplayNames of
      the base applications, for example `["App One","App Two"]`. Use the full
      names, not substrings. `[]` disables the app gate.
@@ -339,7 +342,9 @@ az disk update --resource-group <vm-rg> --name <vm-name-lowercase>-osdisk --set 
 ```
 
 Azure allows a tier downgrade once every 12 hours. A rebuild of the same RITM
-also converges the tier, but it never resizes an existing disk.
+(with `-Force` if its earlier run succeeded) sets the tier only when
+`AVD_OS_DISK_PERFORMANCE_TIER` names one, which can also lower it; with `''`
+the disk keeps its current tier. A rebuild never resizes an existing disk.
 
 ## 6. Power management
 
@@ -400,7 +405,8 @@ also converges the tier, but it never resizes an existing disk.
    cannot write. The task cannot report to Intune itself. It records its
    outcome (accepted, cancelled, or failed) in
    `HKLM:\SOFTWARE\AvdSessionHostAutomation\SelfDeallocate\LastResult`, and
-   every detection output line ends with "Last self-deallocate: ...". The
+   once an outcome is recorded, each detection output line (except a
+   detection failure) ends with "Last self-deallocate: ...". The
    outcome therefore shows in the console after the next detection run,
    normally the first one after the user's next connection starts the VM.
    Detection exit 2 means detection itself failed; the output column shows
@@ -422,8 +428,9 @@ also converges the tier, but it never resizes an existing disk.
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-AvdSelfDeallocate.ps1 -WhatIf
    ```
 
-   "Identity check passed" means the VM's identity is enabled and holds the
-   self-deallocate role on that VM. `-WhatIf` installs nothing, registers no
+   "Identity check passed" means the VM's identity is enabled and can read
+   the VM, normally through the self-deallocate role. It does not test the
+   deallocate permission; the first real run proves that. `-WhatIf` installs nothing, registers no
    task, and writes no state. Run the whole file: running a selection
    skips the parameter defaults. Hosts fetch Remediations policy at startup
    and every 8 hours, so allow time for the assignment to arrive, or use the
@@ -571,13 +578,13 @@ Run in this order, using a test RITM number and a licensed test user:
    resource group is enough) plus Graph read on the user. The report holds
    tenant resource IDs and is written to your temp folder; delete it after.
 4. **Technician-mode build**: queue for real. Confirm:
-   - the Provision stage's `session-host-what-if.json` artifact shows only
-     creates for the VM, NIC, disk, and extensions, with nothing touching the
-     network or host pool;
+   - the Provision stage's `session-host-what-if.json` artifact shows Create
+     only for the VM, its NIC, and the three extensions (the OS disk is part
+     of the VM), with nothing touching the network or host pool;
    - the Readiness stage's run summary shows every gate passed;
    - the user can sign in to the desktop;
    - when self-deallocate is configured, the VM identity holds
-     `AVD Prod Self Deallocate` on its own VM;
+     `AVD Prod Self Deallocate <workload>` on its own VM;
    - in Group mode, the build created no role assignment for the user;
    - when `AVD_ACCESS_GROUP_ID` is set, the Assign stage log shows "Added
      '<upn>' to group" (or "already a member") and the user is a direct
@@ -591,8 +598,8 @@ Run in this order, using a test RITM number and a licensed test user:
      detection output "Deallocation scheduled ...";
    - the VM deallocates about 10 minutes later;
    - the desktop starts again when the user connects;
-   - the next detection output ends with "Last self-deallocate: ...
-     accepted".
+   - the next detection output contains "Last self-deallocate: <time>
+     Deallocation of '<vm>' accepted".
 6. **Failure path**: queue with a disabled or nonexistent test UPN. The build
    should fail in Provision before any VM is created.
 7. **Failure and rerun**: cancel a test build during Readiness. Confirm the
@@ -614,3 +621,185 @@ Run in this order, using a test RITM number and a licensed test user:
 4. If its session hosts live in a new resource group, the Start VM on Connect
    role already covers it (subscription scope); confirm the Intune task
    targets its devices.
+5. Idle reclaim:
+   - Add the name to the `workloads` default list in
+     `azure-pipelines-avd-reclaim.yml`, and to the `values:` list in
+     `azure-pipelines-avd-reclaim-exempt.yml` (step 14.3).
+   - Add `AVD_RECLAIM_MODE: Report` to its group.
+   - Authorize both reclaim pipelines for the group (step 14.4).
+   - Roll it out as in step 14.6.
+
+## 14. Idle reclaim (decommission)
+
+The daily pipeline flags unused desktops, emails users and managers, and
+decommissions desktops whose notice period has passed. How it works:
+[RECLAIM-PROCESS.md](RECLAIM-PROCESS.md). It runs on the same shared
+connection as the build. Steps 1-13 must be complete first.
+
+| Pipeline definition | YAML | Runs when | Purpose |
+|---|---|---|---|
+| **AVD - Idle Reclaim** | `pipelines/azure-pipelines-avd-reclaim.yml` | Daily at 06:00 UTC (YAML schedule, `main` only) | Plan, notify, decommission, report, per workload |
+| **AVD - Reclaim Exempt** | `pipelines/azure-pipelines-avd-reclaim-exempt.yml` | Queued by a technician | Exempts one desktop for up to 90 days, or ends an exemption |
+
+### 14.1 Permissions for the shared connection's identity
+
+**Who:** the Entra, Exchange, and Azure subscription teams, through the
+templates in
+[SERVICE-ACCOUNTS-AND-PERMISSIONS.md section 9](SERVICE-ACCOUNTS-AND-PERMISSIONS.md#9-copypaste-request-templates).
+What each item is for:
+[section 2.1](SERVICE-ACCOUNTS-AND-PERMISSIONS.md#21-idle-reclaim-additions).
+
+1. **Graph application permissions** (Entra team), on the app behind the
+   shared connection:
+   - `Device.ReadWrite.All`;
+   - `DeviceManagementManagedDevices.ReadWrite.All`.
+
+   `User.Read.All` is already held for the build. Skip both if
+   `AVD_RECLAIM_DELETE_DEVICES` will be `false`. Skip only the Intune one if
+   it will be `EntraOnly`.
+2. **Sender mailbox** (Exchange team), in Graph mail mode:
+   - Create or choose a shared mailbox.
+   - Grant `Application Mail.Send` limited to that mailbox, with RBAC for
+     Applications (template in section 9).
+   - Confirm that **no** Entra admin consent for `Mail.Send` exists on the
+     app. The two grants are combined, so a tenant-wide consent would let it
+     send as anyone.
+   - The grant takes 30 minutes to 2 hours to apply.
+   - ExchangeOnlineManagement 3.11 needs PowerShell 7.4.6 or later. On an
+     older PowerShell 7, run the commands in Windows PowerShell 5.1.
+3. **Role-assignment delete** (elevated administrator). Only for a workload
+   where step 4.3 deployed `access.bicep`: redeploy it with the same
+   parameters. The two Assign roles then gain
+   `Microsoft.Authorization/roleAssignments/delete`, under the same ABAC
+   condition as the grants. Without it, decommission still works but leaves
+   the user's grants orphaned, with a warning.
+4. **Group ownership.** Already in place from step 4.4; nothing new.
+5. **SMTP mode only:**
+   - Create a Key Vault, or use an existing one, with secrets
+     `avd-reclaim-smtp-username` and `avd-reclaim-smtp-password` (both may
+     be empty for an anonymous relay).
+   - Grant the identity **Key Vault Secrets User** on it.
+   - The relay must be reachable from the agent. Microsoft-hosted agents
+     need a relay that accepts mail from the internet; otherwise use a
+     self-hosted pool and change `pool:` in the reclaim YAML.
+6. **ServiceNow** (when live): the integration user also needs:
+   - read access to `SN_CMDB_TABLE` and `sc_req_item`;
+   - write access to the `SN_CMDB_RETIRED_FIELD` field and to `work_notes`.
+
+### 14.2 Variable groups
+
+**Who:** ADO engineer.
+
+1. **Pipelines > Library > + Variable group** named exactly
+   `avd-prod-reclaim`, from
+   [../config/avd-prod-reclaim.variables.example.yml](../config/avd-prod-reclaim.variables.example.yml):
+   - **`AVD_RECLAIM_SERVICE_CONNECTION`:** the shared connection's **name**.
+     It must be in this group. The pipeline links this group at pipeline
+     level, and Azure DevOps resolves connection names before it loads the
+     stage-level workload groups, so a connection named only in a workload
+     group fails the run at compile time. That failure was found in the lab.
+   - **`AVD_RECLAIM_SENDER` and `AVD_RECLAIM_EUC_MAILBOX`:** the sender
+     mailbox from 14.1, and the EUC or service desk mailbox. Without an EUC
+     mailbox, a desktop with no reachable owner can never be notified, so it
+     is never removed.
+   - **`AVD_RECLAIM_SUPPORT_TEXT`:** one plain sentence telling users where
+     to get help.
+   - **`AVD_RECLAIM_DELETE_DEVICES`:** `true`, `EntraOnly`, or `false`, to
+     match the permissions granted in 14.1.
+   - **The rest:** keep the defaults (30 idle days, 7 notice days, threshold
+     3, caps of 50 notices and 10 decommissions per workload per run)
+     unless there is a reason to change them.
+
+   Leave open access off.
+2. In each `avd-prod-<workload>` group, add `AVD_RECLAIM_MODE` set to
+   `Report`. **Do not** add `AVD_RECLAIM_ALLOW_DATE_OVERRIDE` to a
+   production group; undefined means not allowed.
+3. ServiceNow (when live): add `SN_CMDB_TABLE`, `SN_CMDB_RETIRED_FIELD`, and
+   `SN_CMDB_RETIRED_VALUE` to `avd-prod-servicenow`. First confirm the
+   Retired value on your instance: query `sys_choice` with
+   `name=cmdb_ci^element=install_status`.
+
+### 14.3 Set the workload list in the reclaim YAML
+
+**Who:** a developer, through a pull request.
+
+1. In `pipelines/azure-pipelines-avd-reclaim.yml`, set the `workloads`
+   parameter's `default:` list to every production workload. Scheduled runs
+   use the defaults, so a workload missing here is never reclaimed.
+2. Set `serviceNowEnabled` to `default: true` once `avd-prod-servicenow`
+   exists.
+3. In `pipelines/azure-pipelines-avd-reclaim-exempt.yml`, set the
+   `workload` parameter's `values:` list to the same workloads.
+
+### 14.4 Create the two pipeline definitions
+
+**Who:** ADO engineer.
+
+1. **Pipelines > New pipeline > Azure Repos Git**, select the repository,
+   **Existing Azure Pipelines YAML file**, branch `main`, path
+   `/pipelines/azure-pipelines-avd-reclaim.yml`.
+   - Choose **Save**, not Run.
+   - Rename it to `AVD - Idle Reclaim`.
+   - The schedule comes from the YAML. Do not add a schedule under
+     **Triggers**: a UI schedule overrides the YAML one.
+2. Repeat with `/pipelines/azure-pipelines-avd-reclaim-exempt.yml`. Rename it
+   to `AVD - Reclaim Exempt`.
+3. Authorize resources for these two pipelines only:
+   - **Project settings > Service connections >** shared connection
+     **> ... > Security > Pipeline permissions**: add both.
+   - **Pipelines > Library >** `avd-prod-reclaim`, each `avd-prod-<workload>`,
+     and `avd-prod-servicenow` if used **> Pipeline permissions**: add both.
+   - SMTP mode: the Key Vault task reads secrets through the same
+     connection, so no extra authorization is needed.
+4. The branch control check from step 9 also covers these pipelines. The
+   reclaim pipeline runs from `main`, so it passes the check.
+
+### 14.5 Technician permissions
+
+**Who:** ADO engineer.
+
+- Grant technicians **Queue builds** on `AVD - Reclaim Exempt` only. The
+  playbook procedure is
+  [L2-BUILD-PLAYBOOK.md section 5.4](L2-BUILD-PLAYBOOK.md).
+- Technicians never queue `AVD - Idle Reclaim`. Limit **Queue builds** on it
+  to AVD engineering, because a manual run is the same as a scheduled one.
+
+### 14.6 Rollout per workload
+
+**Who:** AVD engineering.
+
+| Mode | Leave it for | Check |
+|---|---|---|
+| `Report` | At least a week | Each run's summary: the Flag list matches desktops you know are unused; no orphan session hosts you can't explain |
+| `Notify` | At least one notice period (7 days) | The first notices arrive with the right recipients; clears follow when people sign in; nothing fails |
+| `Enforce` | Ongoing | The first decommissions in the run summary and in `reclaim-decom.json` |
+
+To stop deletions at once, set the workload back to `Notify`. Nothing else
+needs to change.
+
+### 14.7 Acceptance
+
+**Who:** AVD engineering, preferably in a non-production workload first.
+
+1. **Report mode, scheduled run:** the run summary lists every desktop with
+   a decision, and nothing changed. Check that no `Reclaim*` tags appear on
+   any VM.
+2. **Notify mode:** pick a test desktop that has been unused for 30 days, or
+   wait for one. Check:
+   - the email reaches the test user, with their manager on Cc;
+   - the VM has `ReclaimTaggedOn`, `ReclaimNotifiedOn`, `ReclaimExpireOn`,
+     and `ReclaimTagCount`;
+   - signing in to the desktop clears the flag on the next run, and
+     `ReclaimTagCount` is kept.
+3. **Exempt pipeline:** exempt the test desktop for 1 day. Check that
+   `ReclaimExemptUntil` is set and any flag is cleared. Then run with days
+   `0` and check that the exemption is gone.
+4. **Enforce mode,** on the test desktop only: let its notice period pass
+   with the VM deallocated. After the next run, check:
+   - the session host, VM, OS disk, and NIC are gone;
+   - the user lost their grants and access group membership, if it was their
+     only desktop;
+   - the Entra (and Intune) records are gone;
+   - the CMDB CI is Retired and the RITM has a work note.
+
+   Then queue a second run and confirm it is a no-op.
