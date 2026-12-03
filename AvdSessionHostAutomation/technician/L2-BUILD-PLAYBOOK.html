@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>L2 AVD Build Playbook</title>
+<!--
+  L2 AVD Build Playbook
+  Offline copy for technicians, shipped in the technician folder.
+  Source of truth: docs/L2-BUILD-PLAYBOOK.md. Change the Markdown first, then
+  this page. Works from file:// with no network: no web fonts, no external
+  scripts. Checklist ticks are kept in this browser's localStorage, per RITM;
+  no UPN or other personal data is stored.
+  Structure for editors (people or agents):
+    - Every section is a <section id="sN"> whose number matches the Markdown.
+    - Tables are plain HTML; add or remove <tr> rows as needed.
+    - The flowchart is inline SVG generated from docs/diagrams/l2-failure-triage.drawio;
+      replace the whole <svg> inside #flow when the diagram changes.
+    - Checklist items are list items with a data-check key; the script at the
+      bottom turns them into checkboxes. Add data-check to a new item to track it.
+-->
+<style>
+/* VOICE work: an operations runbook for service desk technicians
+   IDEA a printed station timetable: numbered stops on one line, each stop a section
+   PICTURE the command builder: type the RITM, UPN and workload, get the exact commands
+   COLOUR white ground, black ink, signal red for stops and warnings, one grey; outcome colours from the flowchart
+   TYPE Archivo wide 800 for headings and numerals, Archivo for text
+   LAYOUT laptop: title left, builder right, route strip full width; phone: title, builder, strip stacked */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e0e0e);--ink:light-dark(#111111,#ededed);--mute:light-dark(#5c5c5c,#a3a3a3);--rule:light-dark(#d9d9d9,#333333);--panel:light-dark(#f4f4f4,#1a1a1a);--red:light-dark(#e4002b,#ff4d6a);--code:light-dark(#f1f1f1,#1c1c1c);--ok:light-dark(#d5e8d4,#1f3a1e);--okb:light-dark(#82b366,#6fa155);--rerun:light-dark(#dae8fc,#1b2a40);--rerunb:light-dark(#6c8ebf,#7d9fd0);--once:light-dark(#ffe6cc,#3d2a12);--onceb:light-dark(#d79b00,#e0a92a);--stop:light-dark(#f8cecc,#401d1c);--stopb:light-dark(#b85450,#d0706c);--wait:light-dark(#eeeeee,#262626);--waitb:light-dark(#7a7a7a,#8c8c8c)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Segoe UI",system-ui,sans-serif;overflow-x:clip;margin:0}
+.band{padding-block:clamp(24px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-stretch:112%;font-weight:800;letter-spacing:-.02em;line-height:1.08;margin:0}
+h1{font-size:clamp(34px,5vw,52px)}
+h2{font-size:clamp(24px,3vw,32px);display:flex;gap:.5em;align-items:baseline}
+h2 .n{color:var(--red);font-variant-numeric:tabular-nums}
+h3{font-size:19px;margin:28px 0 8px}
+p{margin:10px 0;max-width:72ch}
+a{color:inherit;text-decoration-color:var(--red);text-underline-offset:3px}
+code{font:14px/1.4 ui-monospace,Consolas,monospace;background:var(--code);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+pre{font:14px/1.5 ui-monospace,Consolas,monospace;background:var(--code);padding:12px 14px;border-left:3px solid var(--ink);margin:12px 0;overflow-x:auto;white-space:pre}
+.top{border-top:8px solid var(--ink)}
+.head{display:grid;gap:clamp(20px,3vw,40px);grid-template-columns:minmax(0,1fr)}
+@media(min-width:900px){.head{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}}
+.lede{font-size:18px;color:var(--ink)}
+.meta{color:var(--mute);font-size:14px;margin-top:16px}
+.builder{background:var(--panel);border:1px solid var(--rule);padding:18px}
+.builder h3{margin:0 0 12px;font-size:17px}
+.fields{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(13em,1fr))}
+label{display:block;font-size:13px;color:var(--mute);margin-bottom:4px}
+input{width:100%;font:16px "Segoe UI",system-ui,sans-serif;padding:9px 10px;border:1px solid var(--waitb);background:var(--bg);color:var(--ink);border-radius:3px}
+input:focus{outline:2px solid var(--red);outline-offset:1px}
+input[aria-invalid=true]{border-color:var(--red)}
+.err{color:var(--red);font-size:13px;min-height:1.3em;margin-top:2px}
+.host{display:flex;gap:12px;align-items:baseline;margin:14px 0 6px;flex-wrap:wrap}
+.host b{font-stretch:125%;font-size:28px;letter-spacing:-.01em}
+.cmd{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start;margin-top:8px}
+.cmd pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.cmd span{font-size:13px;color:var(--mute);grid-column:1/-1;margin-bottom:-4px}
+button{font:600 14px "Segoe UI",system-ui,sans-serif;padding:8px 12px;min-height:40px;border:1px solid var(--ink);background:var(--bg);color:var(--ink);border-radius:3px;cursor:pointer}
+button:hover{background:var(--ink);color:var(--bg)}
+.route{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:3px solid var(--ink);margin-top:clamp(24px,3vw,40px)}
+.route a{display:block;padding:12px 12px 4px 0;text-decoration:none;position:relative}
+.route a::before{content:"";position:absolute;top:-9px;left:0;width:15px;height:15px;border-radius:50%;background:var(--bg);border:3px solid var(--red)}
+.route b{display:block;font-stretch:125%;font-size:30px;color:var(--red);line-height:1.1;margin-top:6px}
+.route span{font-size:14px;font-weight:600}
+@media(max-width:700px){.route{grid-template-columns:minmax(0,1fr);border-top:0;border-left:3px solid var(--ink);margin-left:8px}.route a{padding:6px 0 10px 18px;display:flex;gap:12px;align-items:baseline}.route a::before{left:-9px;top:14px}.route b{font-size:22px;margin:0}}
+section{border-top:1px solid var(--rule)}
+.scroll{overflow-x:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:700;border-bottom:2px solid var(--ink);padding:8px 10px 6px 0;vertical-align:bottom}
+td{border-bottom:1px solid var(--rule);padding:8px 10px 8px 0;vertical-align:top}
+.two{display:grid;gap:clamp(16px,3vw,40px);grid-template-columns:repeat(auto-fit,minmax(min(100%,26em),1fr))}
+.checks{list-style:none;padding:0;margin:12px 0}
+.checks li{padding:8px 0 8px 30px;border-bottom:1px solid var(--rule);position:relative}
+.checks li::before{content:"";position:absolute;left:0;top:11px;width:16px;height:16px;border:2px solid var(--ink);border-radius:2px}
+ol.steps{padding-left:1.3em}
+ol.steps li{margin:6px 0}
+.note{border-left:3px solid var(--red);padding:4px 0 4px 14px;margin:14px 0}
+.pill{display:inline-block;font-size:13px;font-weight:700;padding:1px 8px;border-radius:3px;border:1px solid;white-space:nowrap}
+.k-ok{background:var(--ok);border-color:var(--okb)}.k-rerun{background:var(--rerun);border-color:var(--rerunb)}.k-once{background:var(--once);border-color:var(--onceb)}.k-stop{background:var(--stop);border-color:var(--stopb)}.k-wait{background:var(--wait);border-color:var(--waitb)}
+.flow{background:#fff;border:1px solid var(--rule);overflow-x:auto;margin:16px 0}
+.flow svg{display:block;width:100%;min-width:640px;height:auto}
+.rules{display:grid;gap:clamp(16px,3vw,40px);grid-template-columns:repeat(auto-fit,minmax(min(100%,22em),1fr))}
+.rules h3{margin-top:0}
+.rules ul{padding-left:1.1em}
+.rules li{margin:6px 0}
+.todo{color:var(--mute);font-style:italic}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 6px 6px 0}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:10px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);font-weight:700}}
+/* Live checklists */
+.checks li.live{padding-left:0}
+.checks li.live::before{display:none}
+li.live label{display:flex;gap:10px;align-items:flex-start;cursor:pointer;font-size:inherit;color:inherit;margin:0}
+li.live input[type=checkbox]{width:18px;height:18px;margin:3px 0 0;flex:none;accent-color:var(--red)}
+li.live.done{color:var(--mute)}
+li.live.done label>span{text-decoration:line-through;text-decoration-color:var(--mute)}
+ol.steps li.live{list-style:none;margin-left:-1.3em}
+.prog{margin-top:16px;border-top:1px solid var(--rule);padding-top:14px}
+.bar{height:8px;background:var(--rule);border-radius:4px;overflow:hidden;margin:8px 0}
+.bar i{display:block;height:100%;width:0;background:var(--red)}
+.prog .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.prog small{color:var(--mute)}
+.saved{margin-top:10px;font-size:14px}
+.saved button{min-height:32px;padding:4px 10px;font-size:13px;margin:4px 6px 0 0}
+@media print{.builder button,.prog .row button,.saved{display:none}}
+</style>
+
+</head>
+<body>
+<header class="band top">
+ <div class="wrap">
+  <div class="head">
+   <div>
+    <h1>Build an AVD desktop from a ServiceNow request</h1>
+    <p class="lede">For L2 technicians building personal AVD desktops by hand from a RITM, until ServiceNow starts builds itself. You run one script in PowerShell 7; Azure DevOps does the build.</p>
+    <p>Check the request and the host pool first, preview with <code>-WhatIf</code>, then build with <code>-Wait</code> and act on the result.</p>
+    <p class="meta">Offline copy of <code>docs/L2-BUILD-PLAYBOOK.md</code>; section numbers match. Ticks are saved in this browser, per RITM.</p>
+   </div>
+   <div class="builder" aria-labelledby="bt">
+    <h3 id="bt">Command builder</h3>
+    <div class="fields">
+     <div><label for="f-ritm">RITM number</label><input id="f-ritm" value="RITM0012345" autocomplete="off" spellcheck="false"><div class="err" id="e-ritm"></div></div>
+     <div><label for="f-upn">Requested-for UPN</label><input id="f-upn" value="jane.doe@contoso.com" autocomplete="off" spellcheck="false"><div class="err" id="e-upn"></div></div>
+     <div><label for="f-wl">Workload (section 2)</label><input id="f-wl" value="example-workload" autocomplete="off" spellcheck="false"><div class="err" id="e-wl"></div></div>
+    </div>
+    <div class="host"><span>Host name</span><b id="o-host">AVD0012345</b></div>
+    <div class="cmd"><span>Preview, no changes</span><pre id="o-prev"></pre><button type="button" data-copy="o-prev">Copy</button></div>
+    <div class="cmd"><span>Build and wait (also the rerun after a failure)</span><pre id="o-build"></pre><button type="button" data-copy="o-build">Copy</button></div>
+    <div class="err" id="o-copy" aria-live="polite"></div>
+    <div class="prog" aria-live="polite">
+     <div class="row"><b id="o-prog-title">Checklist</b><small id="o-prog-text"></small></div>
+     <div class="bar"><i id="o-prog-bar"></i></div>
+     <div class="row"><button type="button" id="b-clear">Clear ticks for this RITM</button><small id="o-store"></small></div>
+     <div class="saved" id="o-saved"></div>
+    </div>
+   </div>
+  </div>
+  <nav class="route" aria-label="Steps">
+   <a href="#s1"><b>1</b><span>Set up once</span></a>
+   <a href="#s3"><b>2</b><span>Check the request and host pool</span></a>
+   <a href="#s4"><b>3</b><span>Preview, then build</span></a>
+   <a href="#s5"><b>4</b><span>Act on the result</span></a>
+   <a href="#s6"><b>5</b><span>Errors and escalation</span></a>
+  </nav>
+ </div>
+</header>
+
+<section class="band" id="s1">
+ <div class="wrap">
+  <h2><span class="n">1</span>One-time setup</h2>
+  <p>Do this once per technician workstation.</p>
+  <h3>1.1 Access and tools</h3>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>What</th><th>How to get it</th><th>How to check</th></tr></thead>
+   <tbody>
+    <tr><td data-l="What"><b>Queue builds</b> on the pipeline <code>AVD - Provision Session Host</code>, and <b>Read</b> on its repository</td><td data-l="Get it">Ask AVD engineering to add you to the technicians group</td><td data-l="Check">You can open the pipeline and the repository in Azure DevOps</td></tr>
+    <tr><td data-l="What"><b>Reader</b> on the workload host pools</td><td data-l="Get it">Granted to L2 technicians</td><td data-l="Check">You can open the host pool in the Azure portal (section 3.1)</td></tr>
+    <tr><td data-l="What"><b>PowerShell 7</b></td><td data-l="Get it">Company Portal, or the MSI from <a href="https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows">Install PowerShell on Windows</a></td><td data-l="Check"><code>pwsh -Version</code> prints 7.x</td></tr>
+    <tr><td data-l="What"><b>Azure CLI</b></td><td data-l="Get it">Company Portal, or the <a href="https://aka.ms/installazurecliwindowsx64">64-bit MSI</a> (<a href="https://learn.microsoft.com/cli/azure/install-azure-cli-windows">install guide</a>)</td><td data-l="Check"><code>az version</code> prints a version</td></tr>
+   </tbody>
+  </table></div>
+  <p class="note">Run every command in this playbook in <b>PowerShell 7</b> (<code>pwsh</code>), not in the older built-in Windows PowerShell.</p>
+
+  <h3>1.2 Get the launcher</h3>
+  <p>You need only the <code>technician</code> folder of the repository. Use one of these two options.</p>
+  <div class="two">
+   <div>
+    <p><b>Option A: download the folder (no Git needed)</b></p>
+    <ol class="steps">
+     <li>In Azure DevOps, open <b>Repos &gt; Files</b> for the AVD repository, on the <code>main</code> branch.</li>
+     <li>Hover over the <code>technician</code> folder, select <b>...</b>, then <b>Download as Zip</b>.</li>
+     <li>Extract it to a folder of your own, for example <code>C:\Tools\AvdBuild\technician</code>.</li>
+     <li>Unblock the script, because Windows marks downloaded files:
+      <pre>Unblock-File -LiteralPath C:\Tools\AvdBuild\technician\Start-AvdBuild.ps1</pre></li>
+    </ol>
+    <p>When AVD engineering announces a new version, download the folder again and keep your settings file (1.3).</p>
+   </div>
+   <div>
+    <p><b>Option B: sparse Git clone (Git installed)</b></p>
+    <p>Fetches only the <code>technician</code> folder; <code>git pull</code> gets updates.</p>
+    <pre>git clone --filter=blob:none --sparse https://dev.azure.com/&lt;organization&gt;/&lt;project&gt;/_git/&lt;repository&gt; C:\Tools\AvdBuild
+cd C:\Tools\AvdBuild
+git sparse-checkout set technician</pre>
+    <p>To update later, run <code>git pull</code> in <code>C:\Tools\AvdBuild</code>. Your settings file is ignored by Git, so a pull never overwrites it.</p>
+   </div>
+  </div>
+  <p class="note"><b>The playbook as a page.</b> The folder also contains <code>L2-BUILD-PLAYBOOK.html</code>, this playbook as a page that works offline; open it in Edge. It has a command builder, and checklists for each RITM covering the request checks (section 3), the run (section 4), and the close-out (5.1). Ticks are saved in your browser on your PC only, so you can switch between requests and come back. It stores only RITM numbers and ticks, never UPNs.</p>
+
+  <h3>1.3 Add the settings file</h3>
+  <p>AVD engineering sends you <code>Start-AvdBuild.settings.json</code>. Save it in the <code>technician</code> folder, next to <code>Start-AvdBuild.ps1</code>. It is not in the repository. Do not edit it.</p>
+ </div>
+</section>
+
+<section class="band" id="s2">
+ <div class="wrap">
+  <h2><span class="n">2</span>Workloads</h2>
+  <p>Each request is built into one workload. The workload decides the host pool, the network, the VM size, the disk, and the base apps.</p>
+  <div class="scroll"><table>
+   <thead><tr><th>Request / catalog item</th><th>Workload value</th><th>Host pool</th></tr></thead>
+   <tbody><tr><td class="todo">AVD engineering fills this in</td><td class="todo">workload name</td><td class="todo">host pool name</td></tr></tbody>
+  </table></div>
+  <p>If the request does not clearly map to a row in this table, ask AVD engineering before you build. A desktop built in the wrong workload has to be rebuilt.</p>
+ </div>
+</section>
+
+<section class="band" id="s3">
+ <div class="wrap">
+  <h2><span class="n">3</span>Before you build: check the request</h2>
+  <div class="two">
+   <div>
+    <p>Open the RITM and check every item. If any check fails, do not build: put the RITM on hold and record the reason in a work note.</p>
+    <ul class="checks">
+     <li data-check="req-approved">The request is <b>approved</b>.</li>
+     <li data-check="req-ritm">You have the <b>RITM number</b>, for example <code>RITM0012345</code>.</li>
+     <li data-check="req-upn">You have the <b>requested-for user's UPN</b> (their sign-in name). Not their email alias, and not the requester's UPN if someone else submitted the request.</li>
+     <li data-check="req-enabled">The user's account is <b>enabled</b> in Entra and has the required license.</li>
+     <li data-check="req-workload">You know the <b>workload</b> (section 2).</li>
+     <li data-check="req-nodesktop">The user does <b>not already have a desktop in the workload's host pool</b> (3.1).</li>
+    </ul>
+    <p>The host name is always <code>AVD</code> followed by the RITM digits, with leading zeros kept: <code>RITM0012345</code> becomes <code>AVD0012345</code>. You cannot choose another name.</p>
+   </div>
+   <div>
+    <h3 style="margin-top:0">3.1 Check the host pool for an existing desktop</h3>
+    <p>AVD allows one personal desktop per user in each host pool. A second build for the same user fails only at the last step, after its VM has been built, so check first.</p>
+    <ol class="steps">
+     <li>Sign in to the <a href="https://portal.azure.com">Azure portal</a>.</li>
+     <li>In the top search bar, type <b>Azure Virtual Desktop</b> and open it.</li>
+     <li>Under <b>Manage</b>, select <b>Host pools</b>, then the workload's host pool.</li>
+     <li>Under <b>Manage</b>, select <b>Session hosts</b>.</li>
+     <li data-check="pool-checked">Find the user's UPN in the <b>Assigned user</b> column. In a long list, press <b>Ctrl+F</b> and search for the UPN.</li>
+    </ol>
+   </div>
+  </div>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>What you find</th><th>What it means</th><th>Action</th></tr></thead>
+   <tbody>
+    <tr><td data-l="Found">The UPN is not in the list</td><td data-l="Means">The user has no desktop in this pool</td><td data-l="Action"><span class="pill k-ok">Continue</span> with the build</td></tr>
+    <tr><td data-l="Found">The UPN is on a host named after <b>this</b> RITM</td><td data-l="Means">An earlier build for this request got that far</td><td data-l="Action"><span class="pill k-ok">Continue</span> running the build again finishes it</td></tr>
+    <tr><td data-l="Found">The UPN is on a host named after a <b>different</b> RITM</td><td data-l="Means">The user already has a desktop here</td><td data-l="Action"><span class="pill k-stop">Do not build</span> Add the existing host name to the work notes, confirm with the requester whether it meets the need, and put the RITM on hold</td></tr>
+    <tr><td data-l="Found">A host named after this RITM is assigned to a <b>different</b> user</td><td data-l="Means">The request and the existing desktop disagree</td><td data-l="Action"><span class="pill k-stop">Do not build</span> Escalate (section 7)</td></tr>
+   </tbody>
+  </table></div>
+ </div>
+</section>
+
+<section class="band" id="s4">
+ <div class="wrap">
+  <h2><span class="n">4</span>Run the build</h2>
+  <p>Open <b>PowerShell 7</b> and change to your <code>technician</code> folder. The command builder at the top of this page fills in the values for you.</p>
+  <ul class="checks">
+   <li data-check="run-signin">Signed in with <code>az login</code> (step 1).</li>
+   <li data-check="run-preview">Preview ran: <code>State : NotQueued</code>, and <code>HostName</code>, <code>RequestedForUpn</code>, and <code>Workload</code> are right (step 2).</li>
+   <li data-check="run-build">Build started with <code>-Wait</code> and answered <b>Y</b> (step 3).</li>
+   <li data-check="run-note">Work note added to the RITM: build started (step 3).</li>
+  </ul>
+  <div class="two">
+   <div>
+    <h3>Step 1: sign in</h3>
+    <pre>cd C:\Tools\AvdBuild\technician
+az login</pre>
+    <p>Sign in with your own work account.</p>
+    <h3>Step 2: preview (no changes)</h3>
+    <pre>.\Start-AvdBuild.ps1 -Workload &lt;workload&gt; -RitmNumber RITM0012345 -RequestedForUpn jane.doe@contoso.com -WhatIf</pre>
+    <p>The preview checks the input and confirms that no build for this RITM is running or has already succeeded. An earlier failed or cancelled run does not block a new one. It also asks Azure DevOps to validate the run. The output shows <code>State : NotQueued</code>.</p>
+    <p>Check that <code>HostName</code>, <code>RequestedForUpn</code>, and <code>Workload</code> are what you expect. If the preview shows an error, see section 6.</p>
+   </div>
+   <div>
+    <h3>Step 3: build</h3>
+    <pre>.\Start-AvdBuild.ps1 -Workload &lt;workload&gt; -RitmNumber RITM0012345 -RequestedForUpn jane.doe@contoso.com -Wait</pre>
+    <ol class="steps">
+     <li>Answer <b>Y</b> at the confirmation prompt. From then on the script prints <code>RITM0012345 is inProgress. Next check in 60 seconds.</code> every minute.</li>
+     <li>Add a work note to the RITM straight away: <i>AVD desktop build started for AVD0012345.</i></li>
+     <li>Leave the window open. The script prints the run's <code>RunUrl</code> and <code>WorkNote</code> only when it stops waiting. Most of the wait is the readiness checks, while Intune enrolls the desktop and installs the base apps. The script stops waiting after 230 minutes (<code>-WaitMinutes</code>) even if the build is still running (5.3).</li>
+    </ol>
+    <p class="note">To follow the build in Azure DevOps, or if you have to close the window: open <b>Pipelines &gt; AVD - Provision Session Host</b> and find the run whose name starts with the RITM number, for example <code>RITM0012345-20261201.1</code>. Closing the window does not stop the build.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="s5">
+ <div class="wrap">
+  <h2><span class="n">5</span>After the build</h2>
+  <div class="two">
+   <div>
+    <h3><span class="pill k-ok">5.1</span> It succeeded</h3>
+    <p>The script prints a <code>WorkNote</code> like: <i>AVD desktop AVD0012345 is Entra-joined, enrolled in Intune, and assigned to jane.doe@contoso.com. Run: &lt;RunUrl&gt;</i></p>
+    <p>The script reports success only after every readiness check has passed and the desktop is assigned, so there is nothing else to check.</p>
+    <ol class="steps">
+     <li data-check="close-worknote">Paste the <code>WorkNote</code> into the RITM's work notes.</li>
+     <li data-check="close-user">Tell the user how to connect: the Windows App, or the web client at <a href="https://windows.cloud.microsoft">windows.cloud.microsoft</a>, signed in with their work account. The desktop may take a minute or two to start on the first connection, because it powers on when they connect. Also tell them that a desktop unused for 30 days triggers an email to them and their manager, and is decommissioned if nobody uses it within 7 days of that email.</li>
+     <li data-check="close-resolve">Resolve the RITM following the normal process.</li>
+    </ol>
+    <p>You do not need to start or stop the VM. It turns itself off when idle and starts when the user connects.</p>
+    <h3><span class="pill k-wait">5.3</span> The wait ended while the build was still running</h3>
+    <p>The <code>WorkNote</code> says the build <code>was still running when the wait ended</code>, and the script ends with an error. This is not a failure: a build can run longer than 230 minutes when the readiness checks are slow.</p>
+    <ol class="steps">
+     <li>Do not run the build again: a second run is refused while the first is in progress.</li>
+     <li>Follow the run in Azure DevOps (section 4, step 3) until it finishes.</li>
+     <li>When it succeeds, paste a work note with the run name and continue with 5.1. When it fails, continue with 5.2.</li>
+    </ol>
+   </div>
+   <div>
+    <h3><span class="pill k-stop">5.2</span> It failed or was cancelled</h3>
+    <p>The script ends with an error and the <code>WorkNote</code> says the build ended <code>failed</code> or <code>canceled</code>. The pipeline's <b>OnFailure</b> stage then normally:</p>
+    <ul>
+     <li>kept the VM, so it can be investigated;</li>
+     <li>turned on drain mode, if the desktop had registered in the host pool, so nobody can sign in;</li>
+     <li>deallocated the VM, so it stops costing money.</li>
+    </ul>
+    <p>Check in the run that the OnFailure stage ran and its steps are green. If a step there failed, include that in the escalation.</p>
+    <p>If the <code>WorkNote</code> says <code>partiallySucceeded</code>, the desktop was built but a reporting step had an error. If the <b>Assign</b> stage succeeded, the desktop is ready: treat it as a success (5.1) and mention the warning in the work notes.</p>
+    <ol class="steps">
+     <li>Paste the <code>WorkNote</code> into the RITM's work notes.</li>
+     <li>Open the <code>RunUrl</code>, find the red stage and step, and read the last error lines.</li>
+     <li>Find the error in section 6 and follow the action.</li>
+     <li>When the cause is fixed, <b>run the same build command again</b>. Do not use <code>-Force</code>. The rerun goes through every stage again, but steps that already finished change nothing: it starts the VM, runs again only the VM extensions that did not succeed, repeats the readiness checks, and lifts drain mode when it succeeds.</li>
+     <li>If the same error happens twice, or the error is not in section 6, escalate (section 7).</li>
+    </ol>
+   </div>
+  </div>
+
+  <h3><span class="pill k-wait">5.4</span> Unused-desktop notices and exemptions</h3>
+  <p>A daily pipeline removes desktops nobody uses (<code>docs/RECLAIM-PROCESS.md</code>). You will see it when a user or manager calls about the email.</p>
+  <p><b>Recognizing the email.</b> It is headed <b>Azure Virtual Desktop Notice</b>. The subject starts "Action needed: your virtual desktop AVD... will be removed on ...". It greets the user by first name and shows the desktop, who it is assigned to, when it was last used, and the removal date. A desktop flagged 3 or more times gets an escalation instead, whose subject says how many times it has been flagged. The user's manager always gets a copy.</p>
+  <p class="note"><b>The genuine email has no links or buttons.</b> It only asks the user to access their desktop. Treat a "desktop removal" email with a link as phishing and report it.</p>
+  <div class="two">
+   <div>
+    <p><b>Reading a desktop's state.</b> In the Azure portal, open the VM and select <b>Tags</b>.</p>
+    <div class="scroll"><table class="stack">
+     <thead><tr><th>Tag</th><th>What it tells you</th></tr></thead>
+     <tbody>
+      <tr><td data-l="Tag"><code>ReclaimExpireOn</code></td><td data-l="Means">The desktop is removed after this date unless it is used</td></tr>
+      <tr><td data-l="Tag"><code>ReclaimNotifiedOn</code></td><td data-l="Means">When the email went out</td></tr>
+      <tr><td data-l="Tag"><code>ReclaimTagCount</code></td><td data-l="Means">How many times it has been flagged as unused, ever</td></tr>
+      <tr><td data-l="Tag"><code>ReclaimExemptUntil</code></td><td data-l="Means">Exempt through this date; <code>ReclaimExemptReason</code> says why</td></tr>
+     </tbody>
+    </table></div>
+    <p><span class="pill k-ok">"I still need my desktop"</span> Tell the user to access the desktop (sign in with the Windows App or the web client, 5.1) before the date in the email. That is enough: the next daily run clears the flag. Nothing else is needed.</p>
+    <p><span class="pill k-stop">Already removed</span> It cannot be restored. Raise a new build request (section 4).</p>
+   </div>
+   <div>
+    <p><b>The user cannot access it before the date</b> (leave, travel). Exempt the desktop. This needs a ticket number.</p>
+    <ol class="steps">
+     <li>In Azure DevOps, open <b>AVD - Reclaim Exempt</b> and select <b>Run pipeline</b>.</li>
+     <li>Enter the workload, the host name (for example <code>AVD0012345</code>), the days (up to 90), the ticket number, and a short reason.</li>
+     <li>The run sets <code>ReclaimExemptUntil</code> and cancels any pending removal. Paste the run URL into the ticket.</li>
+     <li>To end an exemption early, run it again with days <code>0</code>.</li>
+    </ol>
+    <p class="note"><b>Escalation emails.</b> A desktop flagged 3 or more times gets an escalation email, and the EUC team is copied. Handle it through the normal EUC review; do not exempt it just to stop the emails.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="s6">
+ <div class="wrap">
+  <h2><span class="n">6</span>Errors and what to do</h2>
+  <p>Start with the flowchart, then use the tables for the exact messages.
+   <span class="pill k-ok">Done</span> <span class="pill k-rerun">Fix, then run again</span> <span class="pill k-once">Run once, then escalate</span> <span class="pill k-wait">Wait, do not rerun</span> <span class="pill k-stop">Stop and escalate</span></p>
+  <div class="flow" id="flow"><svg role="img" aria-label="Failure triage flowchart" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 1779" font-family="Helvetica, Arial, sans-serif" font-size="13">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#333333"/></marker></defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<polyline points="170,70 170,110" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="170,110 165,100 175,100" fill="#333333"/>
+<polyline points="280,165 360,165" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,165 350,170 350,160" fill="#333333"/>
+<text x="298" y="159" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">Yes</text>
+<polyline points="630,165 680,165" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,165 670,170 670,160" fill="#333333"/>
+<polyline points="280,165 320,165 320,249 360,249" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,249 350,254 350,244" fill="#333333"/>
+<polyline points="630,249 680,249" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,249 670,254 670,244" fill="#333333"/>
+<polyline points="170,220 170,320" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="170,320 165,310 175,310" fill="#333333"/>
+<text x="178" y="236" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">No</text>
+<polyline points="280,375 680,375" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,375 670,380 670,370" fill="#333333"/>
+<text x="298" y="369" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">Yes</text>
+<polyline points="170,430 170,470" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="170,470 165,460 175,460" fill="#333333"/>
+<text x="178" y="446" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">No</text>
+<polyline points="280,525 680,525" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,525 670,530 670,520" fill="#333333"/>
+<text x="298" y="519" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">Yes</text>
+<polyline points="170,580 170,620" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="170,620 165,610 175,610" fill="#333333"/>
+<text x="178" y="596" font-weight="bold" font-size="12" text-anchor="start" fill="#333333">No</text>
+<polyline points="60,652 30,652 30,762 60,762" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="60,762 50,767 50,757" fill="#333333"/>
+<polyline points="280,762 360,762" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,762 350,767 350,757" fill="#333333"/>
+<polyline points="630,762 680,762" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,762 670,767 670,757" fill="#333333"/>
+<polyline points="60,652 30,652 30,872 60,872" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="60,872 50,877 50,867" fill="#333333"/>
+<polyline points="280,872 360,872" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,872 350,877 350,867" fill="#333333"/>
+<polyline points="630,872 680,872" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,872 670,877 670,867" fill="#333333"/>
+<polyline points="280,872 320,872 320,956 360,956" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,956 350,961 350,951" fill="#333333"/>
+<polyline points="630,956 680,956" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,956 670,961 670,951" fill="#333333"/>
+<polyline points="280,872 320,872 320,1040 360,1040" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1040 350,1045 350,1035" fill="#333333"/>
+<polyline points="630,1040 680,1040" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1040 670,1045 670,1035" fill="#333333"/>
+<polyline points="60,652 30,652 30,1150 60,1150" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="60,1150 50,1155 50,1145" fill="#333333"/>
+<polyline points="280,1150 360,1150" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1150 350,1155 350,1145" fill="#333333"/>
+<polyline points="630,1150 680,1150" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1150 670,1155 670,1145" fill="#333333"/>
+<polyline points="60,652 30,652 30,1260 60,1260" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="60,1260 50,1265 50,1255" fill="#333333"/>
+<polyline points="280,1260 360,1260" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1260 350,1265 350,1255" fill="#333333"/>
+<polyline points="630,1260 680,1260" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1260 670,1265 670,1255" fill="#333333"/>
+<polyline points="280,1260 320,1260 320,1344 360,1344" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1344 350,1349 350,1339" fill="#333333"/>
+<polyline points="630,1344 680,1344" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1344 670,1349 670,1339" fill="#333333"/>
+<polyline points="280,1260 320,1260 320,1428 360,1428" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1428 350,1433 350,1423" fill="#333333"/>
+<polyline points="630,1428 680,1428" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1428 670,1433 670,1423" fill="#333333"/>
+<polyline points="280,1260 320,1260 320,1512 360,1512" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1512 350,1517 350,1507" fill="#333333"/>
+<polyline points="630,1512 680,1512" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1512 670,1517 670,1507" fill="#333333"/>
+<polyline points="60,652 30,652 30,1622 60,1622" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="60,1622 50,1627 50,1617" fill="#333333"/>
+<polyline points="280,1622 360,1622" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="360,1622 350,1627 350,1617" fill="#333333"/>
+<polyline points="630,1622 680,1622" fill="none" stroke="#333333" stroke-width="1.4"/>
+<polygon points="680,1622 670,1627 670,1617" fill="#333333"/>
+<rect x="60" y="20" width="220" height="50" rx="25" fill="#f5f5f5" stroke="#666666" stroke-width="1.2"/>
+<text x="170" y="41.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Start-AvdBuild.ps1 -Wait</text>
+<text x="170" y="57.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">finished</text>
+<polygon points="170,110 280,165 170,220 60,165" fill="#fff2cc" stroke="#d6b656" stroke-width="1.2"/>
+<text x="170" y="161.55" text-anchor="middle" fill="#1a1a1a">Error before any</text>
+<text x="170" y="177.55" text-anchor="middle" fill="#1a1a1a">inProgress line?</text>
+<rect x="360" y="133" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="161.55" text-anchor="middle" fill="#1a1a1a">Input, sign-in, or settings file</text>
+<text x="495" y="177.55" text-anchor="middle" fill="#1a1a1a">(table 6.1)</text>
+<rect x="680" y="133" width="270" height="64" rx="6" fill="#dae8fc" stroke="#6c8ebf" stroke-width="1.2"/>
+<text x="815" y="161.55" text-anchor="middle" fill="#1a1a1a">Fix the cause, then run the same</text>
+<text x="815" y="177.55" text-anchor="middle" fill="#1a1a1a">command again</text>
+<rect x="360" y="217" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="245.55" text-anchor="middle" fill="#1a1a1a">Run in progress, or RITM already</text>
+<text x="495" y="261.55" text-anchor="middle" fill="#1a1a1a">succeeded</text>
+<rect x="680" y="217" width="270" height="64" rx="6" fill="#eeeeee" stroke="#7a7a7a" stroke-width="1.2"/>
+<text x="815" y="245.55" text-anchor="middle" fill="#1a1a1a">Do not rerun. Wait for it, or check</text>
+<text x="815" y="261.55" text-anchor="middle" fill="#1a1a1a">the earlier run</text>
+<polygon points="170,320 280,375 170,430 60,375" fill="#fff2cc" stroke="#d6b656" stroke-width="1.2"/>
+<text x="170" y="379.55" text-anchor="middle" fill="#1a1a1a">Result succeeded?</text>
+<rect x="680" y="343" width="270" height="64" rx="6" fill="#d5e8d4" stroke="#82b366" stroke-width="1.2"/>
+<text x="815" y="371.55" text-anchor="middle" fill="#1a1a1a">Paste the WorkNote, send connection</text>
+<text x="815" y="387.55" text-anchor="middle" fill="#1a1a1a">details, resolve the RITM</text>
+<polygon points="170,470 280,525 170,580 60,525" fill="#fff2cc" stroke="#d6b656" stroke-width="1.2"/>
+<text x="170" y="521.55" text-anchor="middle" fill="#1a1a1a">WorkNote says</text>
+<text x="170" y="537.55" text-anchor="middle" fill="#1a1a1a">still running?</text>
+<rect x="680" y="493" width="270" height="64" rx="6" fill="#eeeeee" stroke="#7a7a7a" stroke-width="1.2"/>
+<text x="815" y="521.55" text-anchor="middle" fill="#1a1a1a">Do not rerun. Follow the run in Azure</text>
+<text x="815" y="537.55" text-anchor="middle" fill="#1a1a1a">DevOps (5.3)</text>
+<rect x="60" y="620" width="220" height="64" rx="0" fill="#f5f5f5" stroke="#666666" stroke-width="1.2"/>
+<text x="170" y="648.55" text-anchor="middle" fill="#1a1a1a">Open the run and find the</text>
+<text x="170" y="664.55" text-anchor="middle" fill="#1a1a1a">stage that failed (red)</text>
+<rect x="60" y="730" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
+<text x="170" y="766.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">ValidateRequest</text>
+<rect x="360" y="730" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="766.55" text-anchor="middle" fill="#1a1a1a">RITM or UPN rejected</text>
+<rect x="680" y="730" width="270" height="64" rx="6" fill="#dae8fc" stroke="#6c8ebf" stroke-width="1.2"/>
+<text x="815" y="766.55" text-anchor="middle" fill="#1a1a1a">Correct the input, then run again</text>
+<rect x="60" y="840" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
+<text x="170" y="876.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Provision</text>
+<rect x="360" y="840" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="868.55" text-anchor="middle" fill="#1a1a1a">Entra user not found or disabled (can</text>
+<text x="495" y="884.55" text-anchor="middle" fill="#1a1a1a">also show in Assign)</text>
+<rect x="680" y="840" width="270" height="64" rx="6" fill="#dae8fc" stroke="#6c8ebf" stroke-width="1.2"/>
+<text x="815" y="868.55" text-anchor="middle" fill="#1a1a1a">Confirm the UPN and account with the</text>
+<text x="815" y="884.55" text-anchor="middle" fill="#1a1a1a">requester, then run again</text>
+<rect x="360" y="924" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="952.55" text-anchor="middle" fill="#1a1a1a">Host name owned by another RITM, or</text>
+<text x="495" y="968.55" text-anchor="middle" fill="#1a1a1a">what-if contains a delete or recreate</text>
+<rect x="680" y="924" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="815" y="960.55" text-anchor="middle" fill="#1a1a1a">Stop. Escalate with the run URL</text>
+<rect x="360" y="1008" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1036.55" text-anchor="middle" fill="#1a1a1a">Quota, capacity, what-if failed, or a</text>
+<text x="495" y="1052.55" text-anchor="middle" fill="#1a1a1a">VM extension failed</text>
+<rect x="680" y="1008" width="270" height="64" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
+<text x="815" y="1044.55" text-anchor="middle" fill="#1a1a1a">Run again once. Same error: escalate</text>
+<rect x="60" y="1118" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
+<text x="170" y="1154.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Readiness</text>
+<rect x="360" y="1118" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1146.55" text-anchor="middle" fill="#1a1a1a">Did not become ready in time (pending</text>
+<text x="495" y="1162.55" text-anchor="middle" fill="#1a1a1a">checks are listed)</text>
+<rect x="680" y="1118" width="270" height="64" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
+<text x="815" y="1146.55" text-anchor="middle" fill="#1a1a1a">Run again once. Same check still</text>
+<text x="815" y="1162.55" text-anchor="middle" fill="#1a1a1a">pending: escalate</text>
+<rect x="60" y="1228" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
+<text x="170" y="1264.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Assign</text>
+<rect x="360" y="1228" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1256.55" text-anchor="middle" fill="#1a1a1a">Session host already assigned to</text>
+<text x="495" y="1272.55" text-anchor="middle" fill="#1a1a1a">another user</text>
+<rect x="680" y="1228" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="815" y="1264.55" text-anchor="middle" fill="#1a1a1a">Stop. Escalate</text>
+<rect x="360" y="1312" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1340.55" text-anchor="middle" fill="#1a1a1a">User already has a desktop in this</text>
+<text x="495" y="1356.55" text-anchor="middle" fill="#1a1a1a">host pool</text>
+<rect x="680" y="1312" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="815" y="1340.55" text-anchor="middle" fill="#1a1a1a">Stop. Duplicate request: confirm with</text>
+<text x="815" y="1356.55" text-anchor="middle" fill="#1a1a1a">the requester, put the RITM on hold</text>
+<rect x="360" y="1396" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1424.55" text-anchor="middle" fill="#1a1a1a">Session host not Available within 20</text>
+<text x="495" y="1440.55" text-anchor="middle" fill="#1a1a1a">minutes</text>
+<rect x="680" y="1396" width="270" height="64" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
+<text x="815" y="1432.55" text-anchor="middle" fill="#1a1a1a">Run again once. Same error: escalate</text>
+<rect x="360" y="1480" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1508.55" text-anchor="middle" fill="#1a1a1a">Graph refused: pipeline must own the</text>
+<text x="495" y="1524.55" text-anchor="middle" fill="#1a1a1a">access group</text>
+<rect x="680" y="1480" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="815" y="1516.55" text-anchor="middle" fill="#1a1a1a">Stop. Escalate (configuration problem)</text>
+<rect x="60" y="1590" width="220" height="64" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-width="1.2"/>
+<text x="170" y="1618.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">Any other error, or the run is</text>
+<text x="170" y="1634.55" text-anchor="middle" fill="#1a1a1a" font-weight="bold">waiting for permission</text>
+<rect x="360" y="1590" width="270" height="64" rx="6" fill="#ffffff" stroke="#666666" stroke-width="1.2"/>
+<text x="495" y="1626.55" text-anchor="middle" fill="#1a1a1a">Not listed in section 6</text>
+<rect x="680" y="1590" width="270" height="64" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="815" y="1618.55" text-anchor="middle" fill="#1a1a1a">Escalate with the run URL and the last</text>
+<text x="815" y="1634.55" text-anchor="middle" fill="#1a1a1a">error lines</text>
+<rect x="60" y="1710" width="166" height="44" rx="6" fill="#d5e8d4" stroke="#82b366" stroke-width="1.2"/>
+<text x="143" y="1736.55" text-anchor="middle" fill="#1a1a1a">Done</text>
+<rect x="238" y="1710" width="166" height="44" rx="6" fill="#dae8fc" stroke="#6c8ebf" stroke-width="1.2"/>
+<text x="321" y="1736.55" text-anchor="middle" fill="#1a1a1a">Fix, then run again</text>
+<rect x="416" y="1710" width="166" height="44" rx="6" fill="#ffe6cc" stroke="#d79b00" stroke-width="1.2"/>
+<text x="499" y="1728.55" text-anchor="middle" fill="#1a1a1a">Run once, then</text>
+<text x="499" y="1744.55" text-anchor="middle" fill="#1a1a1a">escalate</text>
+<rect x="594" y="1710" width="166" height="44" rx="6" fill="#eeeeee" stroke="#7a7a7a" stroke-width="1.2"/>
+<text x="677" y="1736.55" text-anchor="middle" fill="#1a1a1a">Wait, do not rerun</text>
+<rect x="772" y="1710" width="166" height="44" rx="6" fill="#f8cecc" stroke="#b85450" stroke-width="1.2"/>
+<text x="855" y="1736.55" text-anchor="middle" fill="#1a1a1a">Stop and escalate</text>
+</svg></div>
+
+  <h3>6.1 Errors from the script, before anything is queued</h3>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Message contains</th><th>Cause</th><th>Action</th></tr></thead>
+   <tbody>
+    <tr><td data-l="Message"><code>RITM number must be RITM followed by 1-12 digits</code></td><td data-l="Cause">Typo in the RITM</td><td data-l="Action"><span class="pill k-rerun">Fix</span> Correct it and run again</td></tr>
+    <tr><td data-l="Message"><code>not a supported UPN</code></td><td data-l="Cause">Typo, or the UPN contains an unsupported character such as an apostrophe</td><td data-l="Action"><span class="pill k-rerun">Fix</span> Check the UPN in Entra. If it is correct and has an apostrophe, escalate</td></tr>
+    <tr><td data-l="Message"><code>already has a run in progress</code></td><td data-l="Cause">A build for this RITM is still running</td><td data-l="Action"><span class="pill k-wait">Wait</span> Do not start a second one</td></tr>
+    <tr><td data-l="Message"><code>already succeeded in run</code></td><td data-l="Cause">This RITM was already built</td><td data-l="Action"><span class="pill k-wait">Check</span> Do not rebuild. Check the earlier run. Use <code>-Force</code> only when AVD engineering approves it</td></tr>
+    <tr><td data-l="Message"><code>No Azure sign-in was found</code></td><td data-l="Cause">Not signed in, or the sign-in expired</td><td data-l="Action"><span class="pill k-rerun">Fix</span> Run <code>az login</code> again</td></tr>
+    <tr><td data-l="Message"><code>Azure DevOps did not accept the credential</code></td><td data-l="Cause">The sign-in expired or has no access to Azure DevOps</td><td data-l="Action"><span class="pill k-rerun">Fix</span> Run <code>az login</code> again. If it repeats, check your Queue builds permission</td></tr>
+    <tr><td data-l="Message"><code>Settings file not found</code> / <code>Settings file is missing</code> / <code>must be the numeric pipeline ID</code></td><td data-l="Cause">The settings file is missing or damaged. Ignore the message's advice to fill in the example file</td><td data-l="Action"><span class="pill k-rerun">Fix</span> Get a fresh copy from AVD engineering</td></tr>
+    <tr><td data-l="Message"><code>Azure CLI was not found</code></td><td data-l="Cause">Azure CLI is not installed, or PowerShell was opened before it was installed</td><td data-l="Action"><span class="pill k-rerun">Fix</span> Install it (1.1), then open a new PowerShell window</td></tr>
+    <tr><td data-l="Message"><code>Cannot validate argument on parameter 'Workload'</code></td><td data-l="Cause">The workload value has a space or another character that is not allowed</td><td data-l="Action"><span class="pill k-rerun">Fix</span> Copy the workload value from section 2</td></tr>
+    <tr><td data-l="Message"><code>did not validate the pipeline preview</code>, or an HTTP 400 error</td><td data-l="Cause">Most often a workload name that is not in the pipeline's list</td><td data-l="Action"><span class="pill k-rerun">Fix</span> Check the workload name (section 2)</td></tr>
+    <tr><td data-l="Message">HTTP 401 or 403</td><td data-l="Cause">No Queue builds permission</td><td data-l="Action"><span class="pill k-stop">Escalate</span> Ask AVD engineering for access</td></tr>
+   </tbody>
+  </table></div>
+
+  <h3>6.2 Errors in the pipeline run</h3>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Stage</th><th>Message contains</th><th>Cause</th><th>Action</th></tr></thead>
+   <tbody>
+    <tr><td data-l="Stage">ValidateRequest</td><td data-l="Message"><code>RITM number</code>, <code>UPN</code></td><td data-l="Cause">The input does not pass validation. The script checks the same rules first, so this happens only for builds started from the Run pipeline panel</td><td data-l="Action"><span class="pill k-rerun">Fix</span> Correct the input and queue again</td></tr>
+    <tr><td data-l="Stage">Provision or Assign</td><td data-l="Message"><code>Request_ResourceNotFound</code> (after <code>Azure CLI failed: az rest</code>), <code>Entra user '...' was not found</code>, or <code>is disabled</code></td><td data-l="Cause">Wrong UPN, or the account is disabled or not yet created</td><td data-l="Action"><span class="pill k-rerun">Fix</span> Confirm the UPN and account with the requester or identity team, then run again</td></tr>
+    <tr><td data-l="Stage">Provision</td><td data-l="Message"><code>already exists but is owned by RITM</code></td><td data-l="Cause">The host name belongs to another request</td><td data-l="Action"><span class="pill k-stop">Stop</span> Escalate. Never change tags on the existing VM</td></tr>
+    <tr><td data-l="Stage">Provision</td><td data-l="Message"><code>what-if contains a delete or recreate operation</code></td><td data-l="Cause">The deployment would delete or replace something that already exists</td><td data-l="Action"><span class="pill k-stop">Stop</span> Escalate with the run URL. The <code>session-host-what-if.json</code> artifact shows the change</td></tr>
+    <tr><td data-l="Stage">Provision</td><td data-l="Message"><code>Session-host what-if failed</code></td><td data-l="Cause">Azure could not preview the deployment</td><td data-l="Action"><span class="pill k-once">Once</span> Run again once. Escalate if it repeats</td></tr>
+    <tr><td data-l="Stage">Provision</td><td data-l="Message"><code>quota</code>, <code>SkuNotAvailable</code>, <code>AllocationFailed</code></td><td data-l="Cause">Azure capacity or quota in the region</td><td data-l="Action"><span class="pill k-once">Once</span> Wait about 30 minutes and run again once. Escalate if it repeats</td></tr>
+    <tr><td data-l="Stage">Provision</td><td data-l="Message"><code>ExtendOsVolume</code>, <code>AADLoginForWindows</code>, or <code>MicrosoftPowershellDSC</code> with <code>failed</code></td><td data-l="Cause">A VM extension failed</td><td data-l="Action"><span class="pill k-once">Once</span> Run again once: only the failed extension reruns. Escalate if it fails again</td></tr>
+    <tr><td data-l="Stage">Readiness</td><td data-l="Message"><code>did not become ready within ... Pending checks:</code></td><td data-l="Cause">A readiness check did not pass in time. The list names which (table below)</td><td data-l="Action"><span class="pill k-once">Once</span> Run again once. Same check pending: escalate</td></tr>
+    <tr><td data-l="Stage">Assign</td><td data-l="Message"><code>already assigned to</code></td><td data-l="Cause">The desktop is assigned to someone else</td><td data-l="Action"><span class="pill k-stop">Stop</span> Escalate</td></tr>
+    <tr><td data-l="Stage">Assign</td><td data-l="Message"><code>not Available</code></td><td data-l="Cause">The AVD agent did not report Available within 20 minutes</td><td data-l="Action"><span class="pill k-once">Once</span> Run again once. Escalate if it repeats</td></tr>
+    <tr><td data-l="Stage">Assign</td><td data-l="Message">An AVD error saying the user already has a session host or assignment in the pool</td><td data-l="Cause">The user already has a desktop in this host pool</td><td data-l="Action"><span class="pill k-stop">Stop</span> Duplicate request: confirm with the requester whether the existing desktop meets the need, and put the RITM on hold</td></tr>
+    <tr><td data-l="Stage">Assign</td><td data-l="Message"><code>Graph refused</code>, <code>owner of the group</code></td><td data-l="Cause">The pipeline cannot manage the workload's access group</td><td data-l="Action"><span class="pill k-stop">Stop</span> Escalate. A configuration problem, not a request problem</td></tr>
+    <tr><td data-l="Stage">Any</td><td data-l="Message"><code>This pipeline needs permission to access a resource</code></td><td data-l="Cause">First use of a resource by the pipeline</td><td data-l="Action"><span class="pill k-stop">Escalate</span> AVD engineering clicks <b>Permit</b></td></tr>
+   </tbody>
+  </table></div>
+
+  <h3>Pending readiness checks</h3>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Pending check</th><th>Meaning</th><th>Usual cause</th></tr></thead>
+   <tbody>
+    <tr><td data-l="Check"><code>azureVm</code></td><td data-l="Meaning">The VM is not running, or its deployment failed</td><td data-l="Cause">The VM was stopped during the build, or Provision had a problem</td></tr>
+    <tr><td data-l="Check"><code>entraJoined</code></td><td data-l="Meaning">No Entra device for the host name</td><td data-l="Cause">The Entra join extension failed, or the network blocked the join</td></tr>
+    <tr><td data-l="Check"><code>intuneEnrolled</code></td><td data-l="Meaning">The device is not enrolled in Intune</td><td data-l="Cause">Intune enrollment is slow, or the user's MDM scope or license is wrong</td></tr>
+    <tr><td data-l="Check"><code>intuneCompliant</code></td><td data-l="Meaning">The device is not yet compliant</td><td data-l="Cause">A policy is still applying</td></tr>
+    <tr><td data-l="Check"><code>requiredApps</code></td><td data-l="Meaning">A base app is not installed</td><td data-l="Cause">Intune app delivery is slow or an install failed. Check the device in Intune</td></tr>
+    <tr><td data-l="Check"><code>mde</code></td><td data-l="Meaning">Defender is not onboarded</td><td data-l="Cause">Onboarding is slow</td></tr>
+    <tr><td data-l="Check"><code>avd</code></td><td data-l="Meaning">The session host is not Available</td><td data-l="Cause">The AVD agent is still installing, or it failed</td></tr>
+   </tbody>
+  </table></div>
+  <p>A readiness timeout is often only slowness. Run again once. If the same check stays pending, escalate.</p>
+ </div>
+</section>
+
+<section class="band" id="s7">
+ <div class="wrap rules">
+  <div>
+   <h2><span class="n">7</span>Escalation</h2>
+   <p>Escalate to AVD engineering when section 6 says <b>Stop</b> or <b>Escalate</b>, when the same error happens twice, or when the error is not listed.</p>
+   <p>Include:</p>
+   <ol class="steps">
+    <li>the RITM number and the host name;</li>
+    <li>the requested-for UPN and the workload;</li>
+    <li>the run URL of every run for this RITM;</li>
+    <li>the failed stage and step, and the last error lines (copy the text, not a screenshot).</li>
+   </ol>
+  </div>
+  <div id="s8">
+   <h2><span class="n">8</span>Rules</h2>
+   <h3>Do</h3>
+   <ul>
+    <li>Run with <code>-WhatIf</code> first on every request.</li>
+    <li>Use the same RITM, UPN, and workload for a rerun as for the first run.</li>
+    <li>Record every run URL in the RITM work notes.</li>
+   </ul>
+   <h3>Do not</h3>
+   <ul>
+    <li>Delete or rename a VM, disk, NIC, or session host, even one that failed.</li>
+    <li>Change the <code>RITM</code> or <code>RequestedFor</code> tags on any resource.</li>
+    <li>Edit or remove the <code>Reclaim*</code> tags by hand. Use the exempt pipeline (5.4); a hand edit can never bring a removal forward, but it can hide one.</li>
+    <li>Use <code>-Force</code> without AVD engineering's approval.</li>
+    <li>Start a second build while one is running for the same RITM.</li>
+    <li>Build from the Azure DevOps <b>Run pipeline</b> panel instead of the script; it has no duplicate-RITM check. Use it only if AVD engineering asks you to.</li>
+    <li>Change anything in Azure by hand to make a build pass.</li>
+   </ul>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="s9">
+ <div class="wrap">
+  <h2><span class="n">9</span>Outcomes at a glance</h2>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Outcome</th><th>RITM action</th></tr></thead>
+   <tbody>
+    <tr><td data-l="Outcome"><span class="pill k-ok">Succeeded</span></td><td data-l="Action">Paste the WorkNote, send connection instructions to the user, resolve</td></tr>
+    <tr><td data-l="Outcome"><span class="pill k-wait">Still running when the wait ended</span></td><td data-l="Action">Do not rerun. Follow the run in Azure DevOps until it finishes</td></tr>
+    <tr><td data-l="Outcome"><span class="pill k-rerun">Failed, cause fixed</span></td><td data-l="Action">Paste the WorkNote, rerun, paste the new run URL</td></tr>
+    <tr><td data-l="Outcome"><span class="pill k-stop">Failed, escalated</span></td><td data-l="Action">Paste the WorkNote and the escalation details, put the RITM on hold</td></tr>
+   </tbody>
+  </table></div>
+ </div>
+</section>
+
+<footer class="band"><div class="wrap">The example RITM, UPN and workload are placeholders. Offline copy of <code>docs/L2-BUILD-PLAYBOOK.md</code>; AVD engineering keeps it in step. Ticks live only in this browser on this PC.</div></footer>
+
+<script>
+{
+  const $ = id => document.getElementById(id);
+  const ritmRe = /^RITM([0-9]{1,12})$/i;
+  const upnRe = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+  const wlRe = /^[A-Za-z0-9][A-Za-z0-9-]{0,30}$/;
+  const fields = [
+    ['f-ritm', 'e-ritm', v => ritmRe.test(v), 'RITM followed by 1-12 digits'],
+    ['f-upn', 'e-upn', v => upnRe.test(v.toLowerCase()), 'A UPN such as user@contoso.com'],
+    ['f-wl', 'e-wl', v => wlRe.test(v), 'Letters, digits and hyphens only']
+  ];
+  function render() {
+    let ok = true;
+    for (const [fid, eid, test, msg] of fields) {
+      const v = $(fid).value.trim();
+      const good = test(v);
+      $(fid).setAttribute('aria-invalid', good ? 'false' : 'true');
+      $(eid).textContent = good ? '' : msg;
+      ok = ok && good;
+    }
+    const ritmM = ritmRe.exec($('f-ritm').value.trim());
+    const ritm = ritmM ? 'RITM' + ritmM[1] : '';
+    const upn = $('f-upn').value.trim().toLowerCase();
+    const wl = $('f-wl').value.trim().toLowerCase();
+    $('o-host').textContent = ritmM ? 'AVD' + ritmM[1] : '-';
+    const base = '.\\Start-AvdBuild.ps1 -Workload ' + wl + ' -RitmNumber ' + ritm + ' -RequestedForUpn ' + upn;
+    $('o-prev').textContent = ok ? base + ' -WhatIf' : 'Fix the fields above.';
+    $('o-build').textContent = ok ? base + ' -Wait' : 'Fix the fields above.';
+    document.querySelectorAll('[data-copy]').forEach(b => { b.disabled = !ok; });
+  }
+  fields.forEach(([fid]) => $(fid).addEventListener('input', render));
+  document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($(b.dataset.copy).textContent);
+      $('o-copy').textContent = 'Copied.';
+    } catch (e) {
+      $('o-copy').textContent = 'Copy is blocked here. Select the command and copy it by hand.';
+    }
+    setTimeout(() => { $('o-copy').textContent = ''; }, 3000);
+  }));
+  render();
+
+  // ---- Per-RITM checklists -------------------------------------------------
+  // Stored in localStorage as avd-l2-playbook:v1:<RITM> = {"key":true,...}.
+  // Only RITM numbers and tick keys are stored: never a UPN.
+  const PREFIX = 'avd-l2-playbook:v1:';
+  let store = null;
+  try { const t = '__avd_test__'; window.localStorage.setItem(t, '1'); window.localStorage.removeItem(t); store = window.localStorage; } catch (e) { store = null; }
+  const memory = {};
+  const read = k => { try { return JSON.parse((store ? store.getItem(PREFIX + k) : memory[k]) || '{}'); } catch (e) { return {}; } };
+  const write = (k, v) => {
+    const json = JSON.stringify(v);
+    if (store) { if (json === '{}') store.removeItem(PREFIX + k); else store.setItem(PREFIX + k, json); }
+    else { if (json === '{}') delete memory[k]; else memory[k] = json; }
+  };
+  const savedKeys = () => {
+    if (!store) return Object.keys(memory);
+    const keys = [];
+    for (let i = 0; i < store.length; i++) { const k = store.key(i); if (k && k.indexOf(PREFIX) === 0) keys.push(k.slice(PREFIX.length)); }
+    return keys.sort();
+  };
+  $('o-store').textContent = store ? 'Saved in this browser.' : 'This browser blocks storage here: ticks last until the page is closed.';
+
+  const items = Array.from(document.querySelectorAll('li[data-check]'));
+  items.forEach(li => {
+    const key = li.dataset.check;
+    const label = document.createElement('label');
+    const box = document.createElement('input');
+    box.type = 'checkbox'; box.dataset.key = key;
+    const span = document.createElement('span');
+    while (li.firstChild) span.appendChild(li.firstChild);
+    label.appendChild(box); label.appendChild(span); li.appendChild(label);
+    li.classList.add('live');
+    box.addEventListener('change', () => {
+      const ritm = currentRitm(); if (!ritm) return;
+      const state = read(ritm);
+      if (box.checked) state[key] = true; else delete state[key];
+      write(ritm, state); paint();
+    });
+  });
+
+  function currentRitm() {
+    const m = ritmRe.exec($('f-ritm').value.trim());
+    return m ? 'RITM' + m[1] : '';
+  }
+  function paint() {
+    const ritm = currentRitm();
+    const state = ritm ? read(ritm) : {};
+    let done = 0;
+    items.forEach(li => {
+      const box = li.querySelector('input[type=checkbox]');
+      box.disabled = !ritm;
+      box.checked = !!state[li.dataset.check];
+      li.classList.toggle('done', box.checked);
+      if (box.checked) done++;
+    });
+    $('o-prog-title').textContent = ritm ? 'Checklist for ' + ritm : 'Checklist';
+    $('o-prog-text').textContent = ritm ? done + ' of ' + items.length + ' done' : 'Enter a valid RITM above to tick items.';
+    $('o-prog-bar').style.width = (ritm ? Math.round(100 * done / items.length) : 0) + '%';
+    $('b-clear').disabled = !ritm || done === 0;
+    const saved = $('o-saved');
+    saved.textContent = '';
+    const keys = savedKeys();
+    if (keys.length) {
+      const title = document.createElement('div'); title.textContent = 'Saved checklists:'; saved.appendChild(title);
+      keys.forEach(k => {
+        const n = Object.keys(read(k)).length;
+        const b = document.createElement('button'); b.type = 'button';
+        b.textContent = k + ' (' + n + '/' + items.length + ')';
+        b.title = 'Open the checklist for ' + k;
+        b.addEventListener('click', () => { $('f-ritm').value = k; render(); paint(); $('s3').scrollIntoView(); });
+        saved.appendChild(b);
+      });
+    }
+  }
+  $('b-clear').addEventListener('click', () => {
+    const ritm = currentRitm(); if (!ritm) return;
+    if (window.confirm('Clear all ticks for ' + ritm + '?')) { write(ritm, {}); paint(); }
+  });
+  $('f-ritm').addEventListener('input', paint);
+  paint();
+}
+</script>
+
+</body>
+</html>

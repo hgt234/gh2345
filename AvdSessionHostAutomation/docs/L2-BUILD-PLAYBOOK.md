@@ -60,6 +60,16 @@ git sparse-checkout set technician
 To update later, run `git pull` in `C:\Tools\AvdBuild`. Your settings file is
 ignored by Git, so a pull never overwrites it.
 
+**The playbook as a page.** The folder also contains
+`L2-BUILD-PLAYBOOK.html`, this playbook as a page that works offline. Open
+it in Edge. It has two tools:
+- **A command builder.** Type the RITM, UPN, and workload, and it writes the
+  exact commands.
+- **Checklists for each RITM.** They cover the request checks (section 3),
+  the run (section 4), and the close-out (section 5.1). Ticks are saved in
+  your browser on your PC only, so you can switch between requests and come
+  back. The page stores only RITM numbers and ticks, never UPNs.
+
 ### 1.3 Add the settings file
 
 AVD engineering sends you `Start-AvdBuild.settings.json`. Save it in the
@@ -243,6 +253,18 @@ A daily pipeline removes desktops nobody uses. How it works:
 [RECLAIM-PROCESS.md](RECLAIM-PROCESS.md). You will see it when a user or
 manager calls about the email.
 
+**Recognizing the email.** It is headed **Azure Virtual Desktop Notice**.
+- **Normal notice.** The subject starts "Action needed: your virtual desktop
+  AVD... will be removed on ...". It greets the user by first name and
+  shows the desktop, who it is assigned to, when it was last used, and the
+  removal date.
+- **Escalation.** A desktop flagged 3 or more times gets an escalation
+  instead, whose subject says how many times it has been flagged.
+- **Recipients.** The user's manager always gets a copy.
+- **No links.** The genuine email has no links or buttons. It only asks the
+  user to access their desktop. Treat a "desktop removal" email with a link
+  as phishing and report it.
+
 **Reading a desktop's state.** In the Azure portal, open the VM and select
 **Tags**.
 
@@ -253,11 +275,12 @@ manager calls about the email.
 | `ReclaimTagCount` | How many times it has been flagged as unused, ever |
 | `ReclaimExemptUntil` | Exempt through this date; `ReclaimExemptReason` says why |
 
-**"I still need my desktop."** Tell the user to sign in to it before the
-date in the email. Signing in is enough: the next daily run clears the flag.
-Nothing else is needed.
+**"I still need my desktop."** Tell the user to access the desktop (sign in
+to it with the Windows App or the web client, section 5.1) before the date
+in the email. That is enough: the next daily run clears the flag. Nothing
+else is needed.
 
-**The user cannot sign in before the date** (leave, travel). Exempt the
+**The user cannot access it before the date** (leave, travel). Exempt the
 desktop. This needs a ticket number.
 1. In Azure DevOps, open **AVD - Reclaim Exempt** and select **Run
    pipeline**.

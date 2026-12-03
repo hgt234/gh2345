@@ -206,6 +206,7 @@ Details and rationale in section 8 of
 │   ├── Queue-AvdPipeline.js            Flow Designer Action script
 │   └── README.md                       request/callback contract
 ├── technician/                         manual build launcher (PowerShell 7; also runs on 5.1)
+│   ├── L2-BUILD-PLAYBOOK.html          the L2 playbook offline, with command builder and per-RITM checklists
 │   ├── PSScriptAnalyzerSettings.psd1
 │   ├── Start-AvdBuild.ps1
 │   └── Start-AvdBuild.settings.example.json
@@ -214,6 +215,7 @@ Details and rationale in section 8 of
 │   └── reclaim-notice.html
 └── tests/
     ├── Invoke-AvdDryRun.Tests.ps1      dry-run template
+    ├── L2Playbook.Tests.ps1            offline playbook page: no network, in step with the Markdown
     ├── Production.Tests.ps1            scripts, pipeline, and Bicep safety
     ├── Reclaim.Tests.ps1               idle reclaim decisions, notices, decommission
     └── Start-AvdBuild.Tests.ps1        launcher
