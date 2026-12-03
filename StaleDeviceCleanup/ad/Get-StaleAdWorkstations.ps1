@@ -16,6 +16,19 @@
     For a DISABLED machine, DaysInactive stops at its last activity before it was disabled.
     DaysDisabled is how long ago it was disabled.
 
+    Disable date and DC load: machines disabled by this toolset carry a dated stamp in Description.
+    For machines disabled some other way, the date comes from whenChanged, which is returned by
+    the single bulk query - so the whole run is one paged LDAP search plus one small search for
+    objects with no OperatingSystem, with no per-object calls to the DC. whenChanged is never
+    earlier than the real disable date, so it can only make a machine wait longer, never delete
+    it early. If something touched a disabled object later (a move, a description edit), use
+    -UseReplicationMetadata to look up the real userAccountControl change date, only for the
+    stale, disabled machines that whenChanged says are not old enough yet.
+
+    The query goes to a nearby DC in the local site (not the PDC emulator) unless -Server is given.
+    lastLogonTimestamp, pwdLastSet and userAccountControl are replicated, so any DC gives the same
+    answer, give or take normal replication delay.
+
     Windows 8 / 8.1 are deliberately not in the default -OperatingSystemPattern.
 
     Proposed Action column:
@@ -54,8 +67,12 @@ param(
     # Limit the search to one OU. Default is the whole domain.
     [string]$SearchBase,
 
-    # Domain controller to query. Default is the PDC emulator.
+    # Domain controller to query. Default is a nearby DC in this computer's AD site.
     [string]$Server,
+
+    # Look up the real disable date from replication metadata (one extra DC call each) for
+    # stale, disabled, unstamped machines that whenChanged says are not old enough to delete.
+    [switch]$UseReplicationMetadata,
 
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'Output'),
     [string]$LogDirectory    = (Join-Path $PSScriptRoot 'Logs')
@@ -69,8 +86,11 @@ Import-Module ActiveDirectory
 Initialize-CleanupLog -LogDirectory $LogDirectory -Name 'Get-StaleAdWorkstations' -Parameters $PSBoundParameters
 
 try {
-    if (-not $Server) { $Server = (Get-ADDomain).PDCEmulator }
+    if (-not $Server) { $Server = "$((Get-ADDomainController -Discover -Service ADWS).HostName)" }
     Write-CleanupLog "Domain controller: $Server"
+    if ($UseReplicationMetadata) {
+        Write-CleanupLog 'Replication metadata lookups ON for stale, disabled, unstamped machines that whenChanged says are too recent'
+    }
     Write-CleanupLog "Thresholds: stale after $StaleDays days inactive, delete after $DisabledDays days disabled"
     Write-CleanupLog "Client OS patterns: $($OperatingSystemPattern -join ', ')"
 
@@ -105,6 +125,7 @@ try {
     $nowUtc  = (Get-Date).ToUniversalTime()
     $results = New-Object System.Collections.Generic.List[object]
     $i = 0
+    $metadataLookups = 0
 
     foreach ($c in $computers) {
         $i++
@@ -113,7 +134,7 @@ try {
                 -PercentComplete (100 * $i / $computers.Count)
         }
 
-        # Exclusions first, so excluded machines skip the (slow) disable-date lookup.
+        # Exclusions first, so excluded machines are never evaluated.
         $excludedOu   = $excludedOus | Where-Object {
             $c.DistinguishedName.EndsWith(",$_", [System.StringComparison]::OrdinalIgnoreCase)
         } | Select-Object -First 1
@@ -148,6 +169,14 @@ try {
         $state = Get-WorkstationState -Computer $c -Server $Server -NowUtc $nowUtc
         $stale = $state.DaysInactive -ge $StaleDays
 
+        # Only ask the DC when the answer could turn a Wait into a Delete.
+        if ($UseReplicationMetadata -and $stale -and -not $c.Enabled -and
+            $state.DisabledSource -ne 'Stamp' -and
+            ($null -eq $state.DaysDisabled -or $state.DaysDisabled -lt $DisabledDays)) {
+            $metadataLookups++
+            $state = Get-WorkstationState -Computer $c -Server $Server -NowUtc $nowUtc -UseReplicationMetadata
+        }
+
         if ($c.Enabled -and $stale) {
             $action = 'Disable'
             $reason = "Enabled, inactive $($state.DaysInactive) days"
@@ -159,7 +188,7 @@ try {
         elseif ($null -eq $state.DaysDisabled) {
             $action = 'Wait'
             $reason = 'Disabled, but the disable date could not be read'
-            Write-CleanupLog "$($c.Name): could not read disable date from replication metadata" -Level WARN
+            Write-CleanupLog "$($c.Name): could not work out the disable date" -Level WARN
         }
         elseif ($stale -and $state.DaysDisabled -ge $DisabledDays) {
             $action = 'Delete'
@@ -192,6 +221,7 @@ try {
         })
     }
     Write-Progress -Activity 'Evaluating workstations' -Completed
+    if ($UseReplicationMetadata) { Write-CleanupLog "Replication metadata lookups made: $metadataLookups" }
 
     # --- Write the report -----------------------------------------------------------------
     $csvPath = Join-Path $OutputDirectory "StaleAdWorkstations-$RunStamp.csv"

@@ -15,6 +15,7 @@ BeforeAll {
 
     # Stand-ins for the ActiveDirectory module, so the tests run without RSAT installed.
     function Get-ADDomain { }
+    function Get-ADDomainController { param([switch]$Discover, $Service) throw "not mocked: $Discover $Service" }
     function Get-ADOptionalFeature { param($Filter, $Server) throw "not mocked: $Filter $Server" }
     function Get-ADOrganizationalUnit { param($Identity, $Server) throw "not mocked: $Identity $Server" }
     function Get-ADComputer { param($Identity, $LDAPFilter, $Properties, $Server, $SearchBase) throw "not mocked: $Identity $LDAPFilter $Properties $Server $SearchBase" }
@@ -47,16 +48,18 @@ BeforeAll {
 
     function Add-FakeComputer {
         # -Logon / -Rotated (machine account secret last changed) are "days ago" (leave out for "never"). -DisabledDays sets the
-        # replication-metadata date of the disable; leave out for "metadata unreadable".
+        # replication-metadata date of the disable; leave out for "metadata unreadable". -Changed is whenChanged in
+        # days ago; it defaults to -DisabledDays (nothing touched the object after the disable), else 1.
         param(
             [string]$Name, [string]$Os = 'Windows 10 Enterprise', [bool]$Enabled = $true,
             $Logon = $null, $Rotated = $null, [int]$Created = 900, [string]$Description,
-            $DisabledDays = $null, [string]$Ou = 'OU=Workstations,DC=corp,DC=example,DC=test'
+            $DisabledDays = $null, $Changed = $null, [string]$Ou = 'OU=Workstations,DC=corp,DC=example,DC=test'
         )
+        if ($null -eq $Changed) { if ($null -ne $DisabledDays) { $Changed = $DisabledDays } else { $Changed = 1 } }
         $guid     = [guid]::NewGuid()
         $computer = [pscustomobject]@{
             Name = $Name; DistinguishedName = "CN=$Name,$Ou"; ObjectGUID = $guid; Enabled = $Enabled
-            whenCreated = (Get-Date).AddDays(-$Created)
+            whenCreated = (Get-Date).AddDays(-$Created); whenChanged = (Get-Date).AddDays(-$Changed)
         }
         # Like real AD, attributes with no value are simply absent from the object.
         if ($Os)                    { $computer | Add-Member -NotePropertyName OperatingSystem -NotePropertyValue $Os }
@@ -124,7 +127,8 @@ Describe 'Stale AD workstation scripts' {
         Add-FakeComputer -Name 'DIS-OLD'      -Logon 300 -Rotated 310 -Enabled $false -DisabledDays 100 -Ou $FakeDomain.DisabledOu
         Add-FakeComputer -Name 'DIS-NEW'      -Logon 300 -Rotated 310 -Enabled $false -DisabledDays 10  -Ou $FakeDomain.DisabledOu
         Add-FakeComputer -Name 'DIS-RECENT'   -Logon 40  -Rotated 45  -Enabled $false -DisabledDays 40  -Ou $FakeDomain.DisabledOu
-        Add-FakeComputer -Name 'DIS-NOMETA'   -Logon 300 -Rotated 310 -Enabled $false -Ou $FakeDomain.DisabledOu
+        Add-FakeComputer -Name 'DIS-NOMETA'   -Logon 300 -Rotated 310 -Enabled $false -Changed 5 -Ou $FakeDomain.DisabledOu
+        Add-FakeComputer -Name 'DIS-TOUCHED'  -Logon 300 -Rotated 310 -Enabled $false -DisabledDays 100 -Changed 5 -Ou $FakeDomain.DisabledOu
         Add-FakeComputer -Name 'DIS-KEY'      -Logon 300 -Rotated 310 -Enabled $false -DisabledDays 100 -Ou $FakeDomain.DisabledOu
         Add-FakeComputer -Name 'DIS-KEYDENY'  -Logon 300 -Rotated 310 -Enabled $false -DisabledDays 100 -Ou $FakeDomain.DisabledOu
         $stamp = 'STALE-DISABLED ' + (Get-Date).ToUniversalTime().AddDays(-45).ToString('yyyy-MM-dd') + ' | From: OU=X | old'
@@ -135,6 +139,7 @@ Describe 'Stale AD workstation scripts' {
 
         Mock Import-Module { }
         Mock Get-ADDomain { [pscustomobject]@{ PDCEmulator = 'dc01.corp.example.test' } }
+        Mock Get-ADDomainController { [pscustomobject]@{ HostName = 'dc05.corp.example.test' } }
         Mock Get-ADOptionalFeature { [pscustomobject]@{ EnabledScopes = @('scope') } }
         Mock Get-ADOrganizationalUnit {
             if ($Identity -notin $FakeDomain.DisabledOu, $FakeDomain.CitrixOu) { throw "Directory object not found: $Identity" }
@@ -197,12 +202,33 @@ Describe 'Stale AD workstation scripts' {
             $action['DIS-STAMPED'] | Should -Be 'Delete'      # the stamp (45 days) wins over metadata (1 day)
             $action['DIS-NEW']     | Should -Be 'Wait'
             $action['DIS-RECENT']  | Should -Be 'Wait'        # disabled long enough, but not stale yet
-            $action['DIS-NOMETA']  | Should -Be 'Wait'        # disable date unknown
+            $action['DIS-NOMETA']  | Should -Be 'Wait'        # whenChanged recent, no metadata
+            $action['DIS-TOUCHED'] | Should -Be 'Wait'        # whenChanged recent; metadata not asked by default
+            (Get-ActionMap 'StaleAdWorkstations' 'DisabledDateSource')['DIS-OLD'] | Should -Be 'WhenChanged'
 
             $action.ContainsKey('SRV01')     | Should -BeFalse   # servers are out of scope
             $action.ContainsKey('PRESTAGED') | Should -BeFalse   # no OS value: listed separately
             (Import-Csv -LiteralPath (Get-LatestCsv 'NoOperatingSystem')).Name | Should -Be 'PRESTAGED'
             $FakeDomain.Writes.Count | Should -Be 0
+        }
+
+        It 'makes no per-object DC calls by default and queries a nearby DC, not the PDC' {
+            Invoke-CleanupScript 'Get-StaleAdWorkstations.ps1' @{ ExcludeNamePattern = 'CTX-*'; ExcludeOu = $FakeDomain.CitrixOu }
+            Should -Invoke Get-ADReplicationAttributeMetadata -Times 0 -Exactly
+            Should -Invoke Get-ADDomain -Times 0 -Exactly
+            Should -Invoke Get-ADComputer -ParameterFilter { $Server -ne 'dc05.corp.example.test' } -Times 0 -Exactly
+        }
+
+        It 'with -UseReplicationMetadata, asks only for stale, disabled, unstamped machines that look too recent' {
+            Invoke-CleanupScript 'Get-StaleAdWorkstations.ps1' @{ ExcludeNamePattern = 'CTX-*'; ExcludeOu = $FakeDomain.CitrixOu; UseReplicationMetadata = $true }
+            $action = Get-ActionMap 'StaleAdWorkstations' 'Action'
+
+            $action['DIS-TOUCHED'] | Should -Be 'Delete'      # metadata: disabled 100 days ago
+            $action['DIS-NEW']     | Should -Be 'Wait'
+            $action['DIS-NOMETA']  | Should -Be 'Wait'
+            (Get-ActionMap 'StaleAdWorkstations' 'DisabledDateSource')['DIS-TOUCHED'] | Should -Be 'ReplMetadata'
+            # DIS-NEW, DIS-NOMETA, DIS-TOUCHED only: not DIS-OLD (old enough), DIS-STAMPED, DIS-RECENT (not stale) or enabled ones.
+            Should -Invoke Get-ADReplicationAttributeMetadata -Times 3 -Exactly
         }
 
         It 'neutralises a description that Excel would run as a formula' {
@@ -309,6 +335,13 @@ Describe 'Stale AD workstation scripts' {
                 Get-FakeComputer $name | Should -Not -BeNullOrEmpty
                 $outcome[$name] | Should -Be 'Skipped'
             }
+        }
+
+        It 'confirms the disable date from replication metadata when whenChanged is too recent' {
+            Set-CsvAction -Path $script:Csv -Name 'DIS-TOUCHED' -Action 'Delete'
+            Invoke-CleanupScript 'Remove-StaleAdWorkstations.ps1' @{ InputCsv = $script:Csv; Execute = $true; Confirm = $false; SkipRecoveryExport = $true }
+            Get-FakeComputer 'DIS-TOUCHED' | Should -BeNullOrEmpty
+            Should -Invoke Get-ADReplicationAttributeMetadata -ParameterFilter { $Object -like 'CN=DIS-OLD,*' } -Times 0 -Exactly
         }
 
         It 'skips a workstation that was re-enabled after discovery' {

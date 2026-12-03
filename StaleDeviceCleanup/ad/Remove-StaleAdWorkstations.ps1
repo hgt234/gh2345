@@ -13,6 +13,11 @@
     disabled for DisabledDays or more, and has been inactive for StaleDays or more.
     A computer that was re-enabled since discovery is skipped.
 
+    The disable date is read the same way as discovery (stamp, then whenChanged). Only when a
+    reviewed row would be refused because whenChanged is too recent does this script ask the DC
+    for the userAccountControl change date, so it agrees with a discovery run that used
+    -UseReplicationMetadata. That is at most -MaxCount extra DC calls.
+
     Before each delete, the computer's BitLocker recovery passwords and LAPS password are saved
     to a Recovery CSV. If a BitLocker recovery object exists but its password cannot be read
     (missing rights), the computer is NOT deleted. Use -SkipRecoveryExport to turn this off.
@@ -181,6 +186,13 @@ try {
         }
 
         $state = Get-WorkstationState -Computer $c -Server $Server -NowUtc $nowUtc
+        # whenChanged can be later than the real disable date. Only for a row that would be
+        # refused for that reason, ask the DC for the userAccountControl change date (at most
+        # -MaxCount lookups, so the same answer as a discovery run with -UseReplicationMetadata).
+        if ($state.DisabledSource -ne 'Stamp' -and
+            ($null -eq $state.DaysDisabled -or $state.DaysDisabled -lt $DisabledDays)) {
+            $state = Get-WorkstationState -Computer $c -Server $Server -NowUtc $nowUtc -UseReplicationMetadata
+        }
         if ($null -eq $state.DaysDisabled) {
             Add-Result $row 'Skipped' 'Disable date could not be read' 'WARN'
             continue

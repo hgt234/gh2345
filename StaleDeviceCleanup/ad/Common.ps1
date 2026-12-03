@@ -11,7 +11,7 @@ function Get-WorkstationPropertyName {
     # (Name, DistinguishedName, ObjectGUID and Enabled are returned by default.)
     return @(
         'Description', 'OperatingSystem', 'OperatingSystemVersion',
-        'lastLogonTimestamp', 'pwdLastSet', 'whenCreated'
+        'lastLogonTimestamp', 'pwdLastSet', 'whenCreated', 'whenChanged'
     )
 }
 
@@ -42,10 +42,19 @@ function Get-ParentOu {
 function Get-WorkstationState {
     # Works out how long a computer has been inactive and (if disabled) how long it has been disabled.
     # Used by discovery AND by the action scripts, so the decision is always made the same way.
+    #
+    # Disable date for a computer WITHOUT our stamp:
+    #   - Default: whenChanged, which is already in the bulk query (no extra DC calls). Disabling
+    #     changes the object, so whenChanged is always on or after the disable date. Any later
+    #     change (move, description edit) makes it later still, which only makes us wait longer.
+    #   - -UseReplicationMetadata: also asks the DC when userAccountControl last changed (one extra
+    #     DC call per object) and uses that if it is earlier. Callers only pass this for the few
+    #     objects where whenChanged is too recent to allow a delete.
     param(
         [Parameter(Mandatory = $true)]$Computer,
         [Parameter(Mandatory = $true)][string]$Server,
-        [Parameter(Mandatory = $true)][datetime]$NowUtc
+        [Parameter(Mandatory = $true)][datetime]$NowUtc,
+        [switch]$UseReplicationMetadata
     )
 
     $lastLogon  = ConvertFrom-AdFileTime (Get-PropertyValue $Computer 'lastLogonTimestamp')
@@ -70,19 +79,27 @@ function Get-WorkstationState {
             $disabledSource = 'Stamp'
         }
         else {
-            # Disabled by someone else: AD has no "disabled on" date, so use the last time
-            # userAccountControl changed. If it changed again after the disable, this date is
-            # later than the real one, which only makes us wait longer.
-            try {
-                $meta = Get-ADReplicationAttributeMetadata -Object $Computer.DistinguishedName `
-                            -Server $Server -Properties userAccountControl -ErrorAction Stop
-                if ($meta) {
-                    $disabledDate   = ([datetime]$meta.LastOriginatingChangeTime).ToUniversalTime()
-                    $disabledSource = 'ReplMetadata'
-                }
+            # Disabled by someone else: AD has no "disabled on" date (see the notes above).
+            $changed = Get-PropertyValue $Computer 'whenChanged'
+            if ($changed) {
+                $disabledDate   = ([datetime]$changed).ToUniversalTime()
+                $disabledSource = 'WhenChanged'
             }
-            catch {
-                $disabledSource = 'Unknown'
+            if ($UseReplicationMetadata) {
+                try {
+                    $meta = Get-ADReplicationAttributeMetadata -Object $Computer.DistinguishedName `
+                                -Server $Server -Properties userAccountControl -ErrorAction Stop
+                    if ($meta) {
+                        $metaDate = ([datetime]$meta.LastOriginatingChangeTime).ToUniversalTime()
+                        if (-not $disabledDate -or $metaDate -lt $disabledDate) {
+                            $disabledDate   = $metaDate
+                            $disabledSource = 'ReplMetadata'
+                        }
+                    }
+                }
+                catch {
+                    Write-CleanupLog "$($Computer.Name): replication metadata lookup failed, keeping whenChanged: $($_.Exception.Message)" -Level WARN
+                }
             }
             if (-not $disabledDate) { $disabledSource = 'Unknown' }
         }

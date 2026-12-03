@@ -69,7 +69,15 @@ Each side has the same three steps:
 - **Disable date.** Neither directory records when an object was disabled. The disable scripts
   stamp `STALE-DISABLED <UTC date>` into the AD `Description`, and into a device extension
   attribute in Entra (`-StampAttribute`, default `extensionAttribute15`). For AD objects that
-  were disabled by someone else, the date is read from replication metadata.
+  were disabled by someone else, discovery uses `whenChanged`, which comes back in the one bulk
+  query, so there are no per-object DC calls. It is never earlier than the real disable date, so
+  at worst a machine waits longer. If later edits keep pushing `whenChanged` forward, run
+  discovery with `-UseReplicationMetadata`: it looks up the `userAccountControl` change date, but
+  only for the stale, disabled machines that `whenChanged` says are too recent. The delete script
+  does the same lookup for the reviewed rows it would otherwise refuse (at most `-MaxCount`).
+- **DC load.** Discovery queries a nearby DC in the local AD site, not the PDC emulator, unless
+  `-Server` is given. The disable and delete scripts still default to the PDC emulator, but they
+  only touch the reviewed rows.
 - **Activity accuracy.** AD `lastLogonTimestamp` and the Entra sign-in timestamp can both lag
   by up to about 14 days, so a second signal is always used (machine password age in AD,
   Intune check-in in Entra).
