@@ -20,6 +20,10 @@ For one source group it answers these questions:
 It makes no changes. `FlattenPlan.csv` is a proposal to review. Applying it is
 a separate step with its own change control.
 
+For the phased plan to move off the nested model, see
+[docs/MIGRATION-PLAN.md](docs/MIGRATION-PLAN.md) (or the same content as
+[docs/MIGRATION-PLAN.html](docs/MIGRATION-PLAN.html)).
+
 ## Read-only guarantees
 
 - **GET only.** Every Graph request goes through `Invoke-GndGraphGet`, which
@@ -114,8 +118,8 @@ Other ways to sign in:
 These files contain UPNs, device names and object IDs. The default folder is
 under the git-ignored `exports/`, so keep them out of source control.
 
-`Impact.csv` has one row per source member for each affected group. With
-2,000 members and 32 parents, that's 64,000 rows. Each table in
+`Impact.csv` has one row per source member for each affected group, so it
+can be very large. Each table in
 `Report.html` therefore shows at most `-HtmlRowLimit` rows (default 2,000).
 The CSVs always contain every row.
 

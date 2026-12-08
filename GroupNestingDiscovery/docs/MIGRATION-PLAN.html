@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nested Group Unwind</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: one reading column; phases run top to bottom as a change runbook, each with a diagram, its gate and its rollback. */
+:root {
+  --bg: #f4f6f7;
+  --surface: #ffffff;
+  --ink: #18232b;
+  --muted: #566672;
+  --line: #d6dde2;
+  --accent: #0f6b74;
+  --accent-soft: #e2f0f1;
+  --warn: #8a5300;
+  --warn-soft: #fdf1dc;
+  --ok: #2f6b3a;
+  --ok-soft: #e4f1e6;
+  --code-bg: #eef2f4;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11181d; --surface: #182229; --ink: #e3eaee; --muted: #9aabb6; --line: #2b3a44;
+    --accent: #5fc2cb; --accent-soft: #173a3f; --warn: #f2bd6b; --warn-soft: #3a2c14;
+    --ok: #8fd19b; --ok-soft: #1c3622; --code-bg: #1f2c34; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11181d; --surface: #182229; --ink: #e3eaee; --muted: #9aabb6; --line: #2b3a44;
+  --accent: #5fc2cb; --accent-soft: #173a3f; --warn: #f2bd6b; --warn-soft: #3a2c14;
+  --ok: #8fd19b; --ok-soft: #1c3622; --code-bg: #1f2c34; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--ink); font: 16px/1.6 var(--font-body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.page { max-width: 880px; margin: 0 auto; padding-block: 40px 72px; display: grid; gap: 40px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.25; margin: 0; }
+h1 { font-size: 2.1rem; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.45rem; font-weight: 600; }
+h3 { font-size: 1.05rem; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+.eyebrow { font: 500 0.75rem/1 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.lede { color: var(--muted); font-size: 1.08rem; }
+header { display: grid; gap: 14px; }
+code, .mono { font-family: var(--font-mono); font-size: 0.88em; background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; word-break: break-word; }
+section { display: grid; gap: 16px; min-width: 0; }
+.stack { display: grid; gap: 12px; }
+ul, ol { margin: 0; padding-left: 1.25rem; display: grid; gap: 6px; max-width: 68ch; }
+a { color: var(--accent); }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.phase-strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.phase-strip a { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); text-decoration: none; color: var(--ink); min-width: 0; }
+.phase-strip b { font: 500 0.72rem/1 var(--font-mono); color: var(--accent); letter-spacing: 0.06em; }
+.phase-strip span { font-size: 0.88rem; font-weight: 500; line-height: 1.3; }
+@media (max-width: 720px) { .phase-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.principles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 720px) { .principles { grid-template-columns: 1fr; } }
+.principle { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 6px; align-content: start; min-width: 0; }
+.principle p { font-size: 0.94rem; color: var(--muted); }
+
+.diagram { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; overflow-x: auto; }
+.diagram pre.mermaid { margin: 0; background: none; text-align: center; }
+.caption { font-size: 0.88rem; color: var(--muted); }
+
+.gate, .rollback, .risk { border-radius: 8px; padding: 12px 14px; display: grid; gap: 4px; font-size: 0.95rem; }
+.gate { background: var(--ok-soft); }
+.gate strong { color: var(--ok); }
+.rollback { background: var(--accent-soft); }
+.rollback strong { color: var(--accent); }
+.risk { background: var(--warn-soft); }
+.risk strong { color: var(--warn); }
+.callouts { display: grid; gap: 10px; }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+th { font: 500 0.75rem/1.2 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+tr:last-child td { border-bottom: 0; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.split .diagram svg, .phases svg { display: block; margin: 0 auto; }
+.split .diagram svg { width: 100%; max-width: 820px !important; height: auto; }
+@media (max-width: 720px) { .split { grid-template-columns: 1fr; } }
+.split > div { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.tag { font: 500 0.72rem/1 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; }
+.tag.now { color: var(--warn); }
+.tag.target { color: var(--ok); }
+
+details { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+summary { cursor: pointer; font-weight: 600; }
+details .stack { margin-top: 12px; }
+footer { color: var(--muted); font-size: 0.88rem; border-top: 1px solid var(--line); padding-top: 16px; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+
+<style>body{margin:0}</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <span class="eyebrow">Intune / Entra change plan</span>
+    <h1>Unwinding nested deployment groups</h1>
+    <p class="lede">Today a default group sits inside other groups, and Intune assigns apps and policies to those parent groups. Anyone in the default group gets all of it. This plan moves everyone to the v2 policy set in small steps that you can check as you go and undo if something goes wrong.</p>
+  </header>
+
+  <nav class="phase-strip" aria-label="Phases">
+    <a href="#p0"><b>PHASE 0</b><span>Discover</span></a>
+    <a href="#p1"><b>PHASE 1</b><span>Stop the bleeding</span></a>
+    <a href="#p2"><b>PHASE 2</b><span>Set up v2 targeting</span></a>
+    <a href="#p3"><b>PHASE 3</b><span>Migrate in rings</span></a>
+    <a href="#p4"><b>PHASE 4</b><span>Retire legacy</span></a>
+    <a href="#p5"><b>PHASE 5</b><span>Guardrails</span></a>
+  </nav>
+
+  <section>
+    <h2>Where we are and where we are going</h2>
+    <div class="split">
+      <div>
+        <span class="tag now">Today</span>
+        <div class="diagram"><pre class="mermaid">
+flowchart LR
+  U[Users] --> A[Default group]
+  A --> P[Parent deployment groups]
+  P --> L[Legacy apps and policies]
+</pre></div>
+        <p class="caption">Adding someone to the default group gives them everything its parent groups deliver.</p>
+      </div>
+      <div>
+        <span class="tag target">Target</span>
+        <div class="diagram"><pre class="mermaid">
+flowchart LR
+  U[Users] --> RU[v2 user ring groups]
+  D[Devices] --> RD[v2 device ring groups]
+  RU --> VU[v2 user policies and apps]
+  RD --> VD[v2 device policies]
+  H[AVD session hosts] -->|AVD filter| VA[v2 AVD baseline]
+</pre></div>
+        <p class="caption">User settings go to user groups and device settings go to device groups. An assignment filter handles AVD. No deployment group has another group inside it.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Three rules that keep it under control</h2>
+    <div class="principles">
+      <div class="principle">
+        <h3>Add before you remove</h3>
+        <p>Giving someone a second route into a group they already belong to changes nothing for them. Do that first, and take the old route away last.</p>
+      </div>
+      <div class="principle">
+        <h3>Move people with one change</h3>
+        <p>Each ring group is included in v2 and excluded from legacy. Once that is set up, migrating someone just means adding them to a ring. It is easy to see, audit and reverse.</p>
+      </div>
+      <div class="principle">
+        <h3>Match users to users, devices to devices</h3>
+        <p>Intune cannot exclude a device group from a user-group assignment, or the other way around. Make each exclusion the same type as its assignment. Use filters for platforms such as AVD.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>The phases</h2>
+    <div class="diagram phases"><pre class="mermaid">
+%%{init: {'flowchart': {'rankSpacing': 22}}}%%
+flowchart TD
+  P0[0 Discover] --> G0{{Gaps explained, owners confirmed}}
+  G0 --> P1[1 Stop the bleeding, one parent group at a time. No new nesting from here on]
+  G0 --> AV[AVD track, runs alongside]
+  AV --> GA{{Done before production hosts enroll}}
+  P1 --> G1{{Everyone still gets the same things}}
+  G1 --> P2[2 Set up v2 targeting]
+  P2 --> G2{{Rings are empty, nothing has changed}}
+  G2 --> P3[3 Migrate Ring 0, then Rings 1 to 3]
+  P3 --> G3{{Every ring passed its checks}}
+  G3 --> P4[4 Retire legacy]
+  P4 --> G4{{Nothing targets the old groups}}
+  G4 --> P5[5 Ongoing guardrails]
+</pre></div>
+    <p class="caption">Each hexagon is a go/no-go check. Repeat Phase 1 for each parent group, and Phase 3 for each ring.</p>
+  </section>
+
+  <section id="p0">
+    <span class="eyebrow">Phase 0</span>
+    <h2>Discover what depends on the default group</h2>
+    <div class="stack">
+      <p>Run <code>Get-GroupNestingImpact.ps1 -GroupName '&lt;default group&gt;'</code>. It only reads: it requests read permissions and stops if your sign-in token can also write. For each parent group it shows:</p>
+      <ul>
+        <li>Everything that targets the group or any group above it: Intune assignments, Conditional Access, enterprise app roles and licenses.</li>
+        <li>Who would drop out if you removed the nesting, and who would stay because they are also in the group another way.</li>
+        <li>Warnings, such as groups used as exclusions, synced or mail-enabled groups, and anything the script could not read.</li>
+      </ul>
+      <p>Then run <code>Export-IntuneConfigurationReport.ps1</code> and use <code>IntuneSettingOverlap.csv</code> to match legacy settings to their v2 replacements. Where the two set <em>different</em> values, decide which wins before Phase 2.</p>
+    </div>
+    <div class="callouts">
+      <div class="gate"><strong>Ready to move on when</strong>Coverage.csv has nothing marked NotRead or Partial, or someone is checking each gap by hand. Every parent group has an owner who can say what it is for.</div>
+    </div>
+  </section>
+
+  <section id="p1">
+    <span class="eyebrow">Phase 1, one parent group at a time</span>
+    <h2>Stop the bleeding</h2>
+    <p>Start by agreeing that nobody nests any more groups into deployment groups. Otherwise the problem keeps growing while you work on it.</p>
+    <p>The report puts each parent group into one of two types, and each is handled differently.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Type</th><th>What it means</th><th>What to do</th></tr></thead>
+        <tbody>
+          <tr><td><code>SameAsSource</code></td><td>Everyone in the parent group is already in the default group.</td><td><strong>Retarget.</strong> Move its assignments to the default group, then retire it. Nobody gains or loses anything, and new starters still get it all.</td></tr>
+          <tr><td><code>Mixed</code></td><td>The parent group also includes other people.</td><td><strong>Flatten.</strong> Add the default group's members to it directly, then remove the nested group. Or move the other people into their own group first.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Retargeting is worth it: you end up managing one group instead of many, and there are fewer places to add exclusions in Phase 2.</p>
+    <div class="diagram"><pre class="mermaid">
+flowchart TD
+  S[Pick a parent group] --> R[Run the discovery report]
+  R --> Q1{Anything unread?}
+  Q1 -->|yes| F1[Fix permissions or check by hand]
+  F1 --> R
+  Q1 -->|no| P{Which type?}
+  P -->|SameAsSource| T1[Add the same assignments to the default group, with the same intent and filter]
+  T1 --> T2[Check the status matches]
+  T2 --> T3[Remove the assignments from the parent group]
+  T3 --> T4[Wait, rerun the report, retire the group]
+  P -->|Mixed| Q2{Do new starters still need this automatically?}
+  Q2 -->|yes| K[Leave it nested until its v2 replacement is ready]
+  Q2 -->|no| AE[Add the affected members directly]
+  AE --> V1[Rerun the report]
+  V1 --> Q4{Would anyone still drop out?}
+  Q4 -->|yes| AE
+  Q4 -->|no| RM[Remove the default group from the parent group]
+  RM --> V2[Check Intune status after sync]
+</pre></div>
+    <div class="callouts">
+      <div class="risk"><strong>Watch for exclusions</strong>If a parent group is used to <em>exclude</em> people (flagged REVERSE EXCLUSION), add the default group as an exclusion before you remove the parent group. Removing nesting without adding members first would bring those people back into the policy.</div>
+      <div class="risk"><strong>New starters and Mixed groups</strong>Once you flatten a group, adding someone to the default group no longer gives them what it delivers. If new starters need it, leave it nested until v2 replaces it.</div>
+      <div class="gate"><strong>Ready to move on when</strong>For a retarget, the status on the default group matches what you had before. For a flatten, the report shows every default group member as AlreadyDirectMember.</div>
+      <div class="rollback"><strong>If something goes wrong</strong>Retarget: put the assignment back on the parent group. Flatten: add the default group back into it.</div>
+    </div>
+  </section>
+
+  <section id="p2">
+    <span class="eyebrow">Phase 2, done once</span>
+    <h2>Set up v2 targeting</h2>
+    <p>Create ring groups in pairs, one for users and one for their devices. Assign v2 to them, and exclude the same groups from the legacy assignments. The groups start empty, so nobody is affected yet.</p>
+    <div class="diagram"><pre class="mermaid">
+flowchart LR
+  RU[v2 Ring N Users] -->|include| VU[v2 user policies and apps]
+  RU -->|exclude| LU[Legacy assignments on the default group and Mixed groups]
+  RD[v2 Ring N Devices] -->|include| VD[v2 device policies]
+  RD -->|exclude| LD[Legacy assignments on device groups, if any]
+</pre></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Legacy assignment</th><th>Currently targets</th><th>Exclude</th><th>v2 replacement targets</th></tr></thead>
+        <tbody>
+          <tr><td>User settings and apps</td><td>Default or Mixed group (users)</td><td>Ring user groups</td><td>Ring user groups</td></tr>
+          <tr><td>Device settings sent to users (the tricky one)</td><td>Default or Mixed group (users)</td><td>Ring user groups</td><td>Ring device groups, with each user's main device in the same ring</td></tr>
+          <tr><td>Device settings</td><td>Device groups</td><td>Ring device groups</td><td>Ring device groups</td></tr>
+          <tr><td>Anything reaching AVD</td><td>Default or Mixed group (users)</td><td>AVD filter in Exclude mode</td><td>v2 AVD baseline, AVD filter in Include mode</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callouts">
+      <div class="risk"><strong>Device settings sent to users</strong>When a user leaves legacy, the device settings that followed them to their laptop stop too. The v2 device policy has to reach that laptop at the same time, so add the user and their main device together. Move a shared device together with everyone who uses it.</div>
+      <div class="risk"><strong>Conflicts</strong>If legacy and v2 set the same setting to different values, Intune reports a conflict. The exclusions prevent most of this. Use the overlap report to catch anything still arriving from another legacy assignment.</div>
+      <div class="gate"><strong>Ready to move on when</strong>The ring groups are still empty, the includes and exclusions are in place, and nothing has changed for anyone.</div>
+    </div>
+  </section>
+
+  <section id="p3">
+    <span class="eyebrow">Phase 3, one ring at a time</span>
+    <h2>Migrate in rings</h2>
+    <div class="diagram"><pre class="mermaid">
+flowchart TD
+  W[Pick the next batch of users and their main devices] --> C[Add them to the ring user and device groups]
+  C --> S[Wait for sync and device check-in]
+  S --> T{Checks pass?}
+  T -->|yes| N[Record the result]
+  N --> W
+  T -->|no| B[Remove the batch from both ring groups]
+  B --> FX[Fix the v2 policy]
+  FX --> C
+</pre></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Ring</th><th>Who</th><th>Suggested size</th><th>Watch for</th></tr></thead>
+        <tbody>
+          <tr><td>Ring 0</td><td>Endpoint team and volunteers</td><td class="num">10 to 20 users</td><td>1 to 2 weeks</td></tr>
+          <tr><td>Ring 1</td><td>A pilot across departments, sites and device models</td><td class="num">about 5%</td><td>1 week</td></tr>
+          <tr><td>Ring 2</td><td>Early majority</td><td class="num">about 25%</td><td>1 week</td></tr>
+          <tr><td>Ring 3</td><td>Everyone else, in batches</td><td class="num">the rest</td><td>each batch</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="caption">Treat the sizes and times as a starting point and agree them with service owners. Each ring has its own pair of groups, so you can roll one back without touching the others.</p>
+    <div class="callouts">
+      <div class="gate"><strong>Check each batch</strong>No errors or conflicts on migrated devices. Required apps are installed. Compliance and Conditional Access results have not changed. Users can sign in and use Office, line-of-business apps, printing and VPN. Ring 0 should be stable for its full watch period before Ring 1 starts.</div>
+      <div class="rollback"><strong>If something goes wrong</strong>Remove the batch from both ring groups and legacy applies again. Some Windows settings can linger after their policy is removed, but legacy sets its own values over them.</div>
+      <div class="risk"><strong>Allow time</strong>Microsoft says removing someone from a user group can take seven hours or more to take effect, so don't judge a change after a few minutes.</div>
+    </div>
+  </section>
+
+  <section>
+    <span class="eyebrow">Runs alongside</span>
+    <h2>AVD session hosts</h2>
+    <p>AVD doesn't need to wait for the rings. Add the filter <code>(device.deviceName -startsWith "AVD")</code> in Exclude mode to each legacy assignment that shouldn't reach session hosts. Assign the v2 AVD baseline with the same filter in Include mode. Filters look at the device someone signs in to, so they work on user assignments too.</p>
+    <div class="diagram"><pre class="mermaid">
+flowchart LR
+  UA[User signs in to an AVD host] --> L[Legacy user assignment]
+  L -->|AVD filter, Exclude| X[Not applied on AVD]
+  UA --> V[v2 AVD baseline]
+  V -->|AVD filter, Include| Y[Applied on AVD only]
+</pre></div>
+    <div class="gate"><strong>Finish before</strong>Production hosts enroll. Check that Preview devices on the filter lists only session hosts.</div>
+  </section>
+
+  <section id="p4">
+    <span class="eyebrow">Phase 4</span>
+    <h2>Retire legacy</h2>
+    <ol>
+      <li>Once everyone is in a ring, confirm that legacy assignments no longer apply to anyone.</li>
+      <li>Remove the legacy assignments. Keep the policies for a while as a reference, then delete them.</li>
+      <li>Retire the old parent groups once nothing targets them.</li>
+      <li>Decide what the default group is for from now on. Onboarding can still add people to just that one group if the v2 core baseline is assigned to it. Give role-specific items to their own groups.</li>
+      <li>Merge the ring groups into your normal v2 groups, or keep them for rolling out future changes.</li>
+    </ol>
+    <div class="risk"><strong>Apps stay installed</strong>Don't expect removing an assignment to uninstall an app. Microsoft only documents an Uninstall assignment for that, so decide which legacy apps need one.</div>
+    <div class="gate"><strong>Ready to move on when</strong>The discovery report shows that nothing targets the old parent groups.</div>
+  </section>
+
+  <section id="p5">
+    <span class="eyebrow">Phase 5</span>
+    <h2>Keep it from coming back</h2>
+    <ul>
+      <li>Deployment groups contain only users or devices, never other groups. This applies from Phase 1.</li>
+      <li>User settings go to user groups, device settings go to device groups, and filters handle platform differences.</li>
+      <li>Run the discovery report regularly on groups people tend to nest, and follow up on any new parent group.</li>
+      <li>Attach Impact.csv and FlattenPlan.csv to each change record as evidence.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Tools for each phase</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Tool</th><th>Phase</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td><code>Get-GroupNestingImpact.ps1</code>: shows the nesting, what targets each group, who is affected and what flattening would add</td><td>0, 1, 4</td><td>Built, read-only</td></tr>
+          <tr><td><code>Export-IntuneConfigurationReport.ps1</code>: compares legacy and v2 settings</td><td>0, 2</td><td>Built</td></tr>
+          <tr><td>Retarget script: copies assignments to the default group, then removes the old ones after sign-off. Supports <code>-WhatIf</code></td><td>1</td><td>Not built yet</td></tr>
+          <tr><td>Flatten script: applies a reviewed FlattenPlan.csv, with <code>-WhatIf</code> and a rollback file</td><td>1</td><td>Not built yet</td></tr>
+          <tr><td>New starter routing: puts new members and their devices into a v2 ring during the migration</td><td>2, 3</td><td>Not designed yet</td></tr>
+          <tr><td>Ring builder: pairs each user in a batch with their main device</td><td>3</td><td>Not built yet</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <details>
+    <summary>Facts this plan relies on, with sources</summary>
+    <div class="stack">
+      <ul>
+        <li>Including a user group and excluding device groups, or the reverse, is not supported: <a href="https://learn.microsoft.com/en-us/intune/device-configuration/assign-device-profile">Assign device profiles</a>.</li>
+        <li>Intune supports assigning apps to nested groups: <a href="https://learn.microsoft.com/en-us/intune/app-management/deployment/assign-groups">Assign apps to groups</a>.</li>
+        <li>On Windows, whether a setting is removed with its profile depends on the CSP, and user-group removal can take seven hours or more: <a href="https://learn.microsoft.com/en-us/mem/intune/configuration/device-profile-troubleshoot">Troubleshoot device profiles</a>.</li>
+        <li>Group-based licensing does not apply to members of nested groups: <a href="https://learn.microsoft.com/en-us/entra/identity/users/licensing-group-advanced">Group-based licensing scenarios</a>.</li>
+        <li>Groups synced from on-premises AD can only be managed on-premises: <a href="https://learn.microsoft.com/en-us/entra/fundamentals/concept-learn-about-groups">Learn about groups</a>.</li>
+        <li>Delegated tokens carry every scope previously granted to the app, which is why the discovery tool checks for write scopes: <a href="https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads">Authorize applications</a>.</li>
+      </ul>
+    </div>
+  </details>
+
+  <footer>Group and policy names are placeholders for your own. Ring sizes and timings are suggestions to agree with service owners.</footer>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js" integrity="sha384-rbtjAdnIQE/aQJGEgXrVUlMibdfTSa4PQju4HDhN3sR2PmaKFzhEafuePsl9H/9I" crossorigin="anonymous"></script>
+<script>if (window.mermaid) { mermaid.initialize({ startOnLoad: true, securityLevel: "strict", theme: window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "neutral" }); }</script>
+</body>
+</html>
