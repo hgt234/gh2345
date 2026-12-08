@@ -1,6 +1,6 @@
 # Application Packaging Governance
 
-Dec 1, 2026 · @KITS
+Dec 1, 2026
 
 ## Purpose and scope
 
