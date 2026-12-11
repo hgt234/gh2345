@@ -9,7 +9,7 @@ This is a **living document**. The team is new to patching this way, so the proc
 
 | Phase | What the team does | Move on when |
 | --- | --- | --- |
-| 1. Practice run | Take a recent, non-urgent MSU (for example, last month's .NET Framework update) through Stages 1 to 4 in the lab and Rings 1 and 2 only. Practise the source matrix, the build lookup, the exit-code table and the Intune return codes. | At least two packagers have each built and tested one package end to end. |
+| 1. Practice run | Take a recent, non-urgent MSU (for example, last month's .NET Framework update) through Stages 1 to 4 in the lab and Rings 1 and 2 only. Practise the source matrix, the build lookup, the exit-code table and the Intune return codes, and confirm the requirement-rule behaviour (Not applicable, no toast). | At least two packagers have each built and tested one package end to end. |
 | 2. First live zero-day | Run the full process, with the packaging lead checking each stage before the next starts. Use generous timing and, unless ASAP is approved, the longer restart grace period. | The zero-day is closed and a review has been held. |
 | 3. Tune after each zero-day | Hold a short review: where the time went, what failed, and which defaults need to change (target times, wave spacing, grace periods, the Go/No-Go threshold, Delivery Optimization priority). Update this document. | The timeline table can be filled in with real numbers. |
 | 4. Standard practice | Use the process as the default for every zero-day. Automate parts of it (for example, MSU support in the shared PSADT template, or ring reporting) only once the manual steps are stable. | Ongoing. |
@@ -112,6 +112,7 @@ ZeroDay-<CVE-ID>-<yyyyMMdd>/
     windows10.0-kb<number>-x64_<hash>.msu     Server 2019 (1809)
 docs/
   Detect-<CVE-ID>.ps1                 detection script, uploaded to Intune and ConfigMgr
+  Requirement-<CVE-ID>.ps1            Intune requirement script: is this build in the lookup?
   README.md                           source matrix, hashes, KB links, test results
 ```
 
@@ -121,7 +122,7 @@ docs/
 flowchart TD
   A[Start: Install] --> B[Read CurrentBuild<br/>from the registry]
   B --> C{Build in the<br/>lookup?}
-  C -- no --> X[Log 'no MSU for this build'<br/>exit 69001, nothing changed]
+  C -- no --> X[Backstop only: log, exit 69001<br/>requirement rule normally<br/>marks these Not applicable]
   C -- yes --> E{Blocking processes<br/>running?}
   E -- yes --> F[Close listed processes<br/>or stop services]
   E -- no --> G
@@ -162,7 +163,7 @@ Notes on the example:
 - **Why not `Install-ADTMSUpdates`.** It takes a folder rather than one file, ignores every wusa exit code (so it never returns 3010), and PSADT 4.1.8 marks it as deprecated, to be removed in 4.2.0.
 - **Server 2025 and Windows 11 24H2 share build 26100.** If you have both and they need different MSUs, add the `InstallationType` value (`Client` or `Server`) from the same registry key to the lookup.
 - **ARM64.** The example assumes x64 only. If you have ARM64 devices, their MSUs differ: add the architecture to the lookup.
-- **Devices with no line in the lookup** log a warning and exit with the custom code **69001**, without running wusa. PSADT reserves 60000 to 68999 for its own exit codes and recommends 69000 to 69999 for custom codes in the deployment script. 69001 is deliberately left out of the Intune return codes (Stage 4), so Intune records a failed install with that code and never restarts the device. That keeps the deployment safe: only a device that really installed the MSU can be restarted, and the 69001 failures show which OS builds are missing from the lookup. An Intune assignment filter on OS version can still keep those devices out of the rings altogether.
+- **Devices with no line in the lookup should never run the package.** The Intune requirement rule (below) is expected to give them the status **Not applicable** (to be confirmed in Ring 1): no failure, no notification to the user, and they are listed in the app's install status report. If the package does run on such a device (for example, the requirement script and the lookup have got out of step), it logs a warning and exits with the custom code **69001** without running wusa. PSADT reserves 60000 to 68999 for its own exit codes and recommends 69000 to 69999 for custom codes in the deployment script. 69001 is a backstop: it never restarts the device, and seeing it means the two lists need fixing.
 
 What the package must do:
 
@@ -188,6 +189,23 @@ exit 1
 - It writes a line to STDOUT and exits 0 only when the device is patched. Intune and ConfigMgr both read that as installed, so one script serves both.
 - A later cumulative update can replace this KB, and then the check stops finding it. That does not matter during the zero-day rollout. If the app will stay assigned for months, check instead that one file from the KB's "File information" list is at or above the fixed version.
 
+### Requirement rule (example)
+
+Devices whose OS build has no MSU are handled by Intune before the package runs, so they fail gracefully: Intune is expected to mark them **Not applicable** instead of failed, with nothing shown to the user. Add this script to the app as a requirement rule, with the same build list as the package:
+
+```powershell
+## Same build list as the package. Intune requirement rule: output String, operator Equals, value Applicable.
+$builds = @('19045', '26100', '26200', '17763')
+$build = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild
+if ($builds -contains [string]$build) { Write-Output 'Applicable' } else { Write-Output 'NotApplicable' }
+```
+
+In the app's **Requirements**, add a script requirement: output data type **String**, operator **Equals**, value **Applicable**. Keep the build list in step with the package lookup: when a line is added to one, add it to the other.
+
+**Expected behaviour, to be confirmed.** Microsoft documents that a script requirement compares the script's output (STDOUT) with the value set in the rule when the script exits 0, and that **Not Applicable** is an app install status. It does not spell out that a device failing the requirement is reported as Not applicable, that the user gets no notification for it, or that the requirement is checked before detection and install. That is the behaviour widely seen in practice, and Ring 1 confirms it (Stage 4). If it turns out different, the 69001 backstop still means the device is never restarted.
+
+**Tracking them:** open the app in Intune, go to **Device install status**, and filter on **Not applicable**. The list shows each device and its OS version, so you can see which builds are missing an MSU. Review it after each ring. If a build there should be patched, add its MSU to the package and its build to both lists. On a device, `AppWorkload.log` in `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs` shows the requirement result.
+
 **Exit:** packaging lead has reviewed the package (a second-packager review, as in the packager playbook, compressed to the same day). The `.intunewin` and the ConfigMgr source folder are on the filer.
 
 ## Stage 3: Local test
@@ -204,7 +222,7 @@ exit 1
 | Rollback | Uninstall exits 0 or 3010; after restart, detection says not patched |
 | Re-install | Works after the rollback |
 | Already patched | A second install exits 0 (wusa reports 2359302, already installed) |
-| Build not in the lookup | The package logs 'no MSU for this build' and exits 69001 without running wusa, with no dialog |
+| Build not in the lookup | The requirement script outputs NotApplicable. Run directly, the package logs 'no MSU for this build' and exits 69001 without running wusa, with no dialog |
 
 Revert the checkpoint between tests. Attach the logs to the ticket.
 
@@ -243,9 +261,10 @@ Put the completed table on the ticket. If the package exits 0 where wusa returne
 | Install behaviour | System |
 | Device restart behaviour | Determine behaviour based on return codes |
 | Return codes | Set from the validated exit codes (next section). Default for a zero-day: 0 Success, 1707 Success, 3010 **Hard reboot**, 1641 Hard reboot, 1618 Retry |
-| Assignment filter (optional) | OS version, so devices with no MSU in the lookup are not targeted |
+| Requirement rule | `Requirement-<CVE-ID>.ps1`, output String Equals Applicable. Devices with no MSU show **Not applicable** |
 | Detection rule | `Detect-<CVE-ID>.ps1` |
 | Assignment | Required, availability and deadline **As soon as possible**; Delivery Optimization priority per ring (below) |
+| End user notifications (assignment) | **Show toast notifications for computer restarts**: users should see the restart countdown, but no install toasts (confirm in Ring 1) |
 
 ### Set the Intune return codes for the restart
 
@@ -253,9 +272,9 @@ Before Ring 1, edit the Intune app's return codes (the app's **Properties**, **P
 
 1. Every code the package returns on success (normally 0) is **Success**, unless item 3 applies.
 2. **3010 is Hard reboot** when the restart is enforced with the assignment's grace period (the Stage 5 default). Leave it as **Soft reboot** only if the restart is left to the user.
-3. **If Stage 3 showed the 3010 is lost** (the package exits 0 where wusa returned 3010), set **0 to Hard reboot** too. Every successful install then restarts with the assignment's grace period. Devices that are already patched are not affected: detection finds them, so Intune never runs the install. Devices with no MSU in the lookup are not affected either: they exit 69001, not 0 (item 5).
+3. **If Stage 3 showed the 3010 is lost** (the package exits 0 where wusa returned 3010), set **0 to Hard reboot** too. Every successful install then restarts with the assignment's grace period. Devices that are already patched are not affected: detection finds them, so Intune never runs the install. Devices with no MSU in the lookup are not affected either: the requirement rule keeps them out (item 5).
 4. 1641 stays **Hard reboot**.
-5. **69001 (no MSU for this build) is not added** to the return codes. Intune treats it as a failure and never restarts the device for it. Review those devices: either their OS build is missing from the lookup, or they should not be in the ring.
+5. **69001 is not added** to the return codes. With the requirement rule in place it should never appear. If it does, the requirement script and the package lookup are out of step: fix them and upload the package again. It never restarts the device.
 6. Any other code seen in the test, such as a wusa failure code or a PSADT 600xx code, stays a **failure**. Do not map a failure to Success to make a ring look green.
 7. The timing of the restart is set per ring on the assignment: grace period, countdown dialog and snooze (Stage 5).
 
@@ -280,7 +299,7 @@ Intune checks for Win32 app changes about once an hour. To speed up a ring, use 
 
 ### Ring gates
 
-- **Ring 1, Intune test group:** the packager's test devices, Required. Exit: Installed on every device, detection correct before and after the restart, nothing unexpected in the logs.
+- **Ring 1, Intune test group:** the packager's test devices, Required. Exit: Installed on every device, detection correct before and after the restart, nothing unexpected in the logs. Also put one test device whose build is **not** in the lookup into Ring 1, and confirm: it shows **Not applicable** in Device install status, the user gets no toast, there is no PSADT log for the package on it, and `AppWorkload.log` shows the requirement result. Record the result on the ticket; once confirmed, note it in this document.
 - **Ring 2, internal IT test group:** Required. Leave it for at least one working session so IT staff use their devices normally. Exit: no blocking issue reported, and the install rate is climbing with no repeated error code.
 - **Ring 3, small pilot:** the existing pilot group, Required. Give the service desk the user notice and the known issues first.
 - **Go/No-Go:** the packaging lead runs it with security and the change approver. Proposed criteria, to agree once and reuse:
@@ -374,11 +393,12 @@ This is the update the team packaged most recently. It shows where the time goes
 
 ## Records
 
-On the ticket and the change: CVE and KB list, the source matrix with hashes, Stage 3 results and logs, each ring's install numbers when it closed, the Go/No-Go decision, the restart path and approver, and the final count of devices patched and restarted.
+On the ticket and the change: CVE and KB list, the source matrix with hashes, Stage 3 results and logs, each ring's install numbers when it closed (including the Not applicable list), the Go/No-Go decision, the restart path and approver, and the final count of devices patched and restarted.
 
 ## Sources
 
 - Microsoft Security Update Guide (MSRC) for the CVE's KB table: `msrc.microsoft.com/update-guide`
 - Microsoft Update Catalog: `catalog.update.microsoft.com`
 - PSAppDeployToolkit 4.1.8 source: `Start-ADTProcess` (`-SuccessExitCodes`, `-RebootExitCodes`) and `Install-ADTMSUpdates` (deprecated)
+- Microsoft Learn: "Add and assign Win32 apps" (script requirements, Step 3), "Win32 app management" (end user notifications), "Monitor app information and assignments" (Not Applicable status)
 - Example CVE details: The Hacker News (9 Dec 2026, CVE-2026-142748), heise (CVE-2026-105519, KB5143579)

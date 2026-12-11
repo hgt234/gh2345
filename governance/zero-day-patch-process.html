@@ -65,7 +65,7 @@ a{color:var(--accText)}
 <table class="stack">
 <thead><tr><th>Phase</th><th>What the team does</th><th>Move on when</th></tr></thead>
 <tbody>
-<tr><td>1. Practice run</td><td>Take a recent, non-urgent MSU (for example, last month's .NET Framework update) through sections 1 to 4 in the lab and Rings 1 and 2 only. Practise the source matrix, the build lookup, the exit-code table and the Intune return codes.</td><td>At least two packagers have each built and tested one package end to end.</td></tr>
+<tr><td>1. Practice run</td><td>Take a recent, non-urgent MSU (for example, last month's .NET Framework update) through sections 1 to 4 in the lab and Rings 1 and 2 only. Practise the source matrix, the build lookup, the exit-code table and the Intune return codes, and confirm the requirement-rule behaviour (Not applicable, no toast).</td><td>At least two packagers have each built and tested one package end to end.</td></tr>
 <tr><td>2. First live zero-day</td><td>Run the full process, with the packaging lead checking each stage before the next starts. Use generous timing and, unless ASAP is approved, the longer restart grace period.</td><td>The zero-day is closed and a review has been held.</td></tr>
 <tr><td>3. Tune after each zero-day</td><td>Hold a short review: where the time went, what failed, and which defaults need to change (target times, wave spacing, grace periods, the Go/No-Go threshold, Delivery Optimization priority). Update this document.</td><td>The timeline table can be filled in with real numbers.</td></tr>
 <tr><td>4. Standard practice</td><td>Use the process as the default for every zero-day. Automate parts of it (for example, MSU support in the shared PSADT template, or ring reporting) only once the manual steps are stable.</td><td>Ongoing.</td></tr>
@@ -186,6 +186,7 @@ a{color:var(--accText)}
     windows10.0-kb&lt;number&gt;-x64_&lt;hash&gt;.msu   Server 2019 (1809)
 docs/
   Detect-&lt;CVE-ID&gt;.ps1           Intune and ConfigMgr detection
+  Requirement-&lt;CVE-ID&gt;.ps1      Intune requirement rule
   README.md                     source matrix, hashes, results</pre>
 </div>
 <div>
@@ -218,7 +219,7 @@ docs/
 <text x="830" y="52" font-weight="600">wusa that MSU</text><text x="830" y="70">/quiet /norestart</text><text x="830" y="88">via Start-ADTProcess</text>
 <text x="444" y="54" font-size="12">yes</text><text x="674" y="54" font-size="12">no</text>
 <text x="342" y="130" font-size="12" text-anchor="start">no</text><text x="572" y="130" font-size="12" text-anchor="start">yes</text>
-<text x="330" y="178">No MSU for this build</text><text x="330" y="196">log, exit 69001</text>
+<text x="330" y="178">Not applicable</text><text x="330" y="196">(requirement rule)</text>
 <text x="560" y="178">Close listed apps</text><text x="560" y="196">server: stop W3SVC, WAS</text>
 </g>
 </svg>
@@ -257,7 +258,7 @@ Start-ADTProcess -FilePath "$([System.Environment]::SystemDirectory)\wusa.exe" `
 <li><b>Why not <code>Install-ADTMSUpdates</code>.</b> It takes a folder rather than one file, ignores every wusa exit code (so it never returns 3010), and PSADT 4.1.8 marks it as deprecated, to be removed in 4.2.0.</li>
 <li><b>Server 2025 and Windows 11 24H2 share build 26100.</b> If you have both and they need different MSUs, add the <code>InstallationType</code> value (<code>Client</code> or <code>Server</code>) from the same registry key to the lookup.</li>
 <li><b>ARM64.</b> The example assumes x64 only. If you have ARM64 devices, their MSUs differ: add the architecture to the lookup.</li>
-<li><b>Devices with no line in the lookup</b> log a warning and exit with the custom code <b>69001</b>, without running wusa. PSADT reserves 60000 to 68999 for its own exit codes and recommends 69000 to 69999 for custom codes in the deployment script. 69001 is deliberately left out of the Intune return codes (section 4), so Intune records a failed install with that code and never restarts the device. That keeps the deployment safe: only a device that really installed the MSU can be restarted, and the 69001 failures show which OS builds are missing from the lookup. An Intune assignment filter on OS version can still keep those devices out of the rings altogether.</li>
+<li><b>Devices with no line in the lookup should never run the package.</b> The Intune requirement rule (below) is expected to give them the status <b>Not applicable</b> (to be confirmed in Ring 1): no failure, no notification to the user, and they are listed in the app's install status report. If the package does run on such a device (for example, the requirement script and the lookup have got out of step), it logs a warning and exits with the custom code <b>69001</b> without running wusa. PSADT reserves 60000 to 68999 for its own exit codes and recommends 69000 to 69999 for custom codes in the deployment script. 69001 is a backstop: it never restarts the device, and seeing it means the two lists need fixing.</li>
 </ul>
 <h3>What the package must do</h3>
 <ul>
@@ -279,6 +280,15 @@ exit 1</pre>
 <li>It writes a line to STDOUT and exits 0 only when the device is patched. Intune and ConfigMgr both read that as installed, so one script serves both.</li>
 <li>A later cumulative update can replace this KB, and then the check stops finding it. That does not matter during the zero-day rollout. If the app will stay assigned for months, check instead that one file from the KB's File information list is at or above the fixed version.</li>
 </ul>
+<h3>Requirement rule (example)</h3>
+<p>Devices whose OS build has no MSU are handled by Intune before the package runs, so they fail gracefully: Intune is expected to mark them <b>Not applicable</b> instead of failed, with nothing shown to the user. Add this script to the app as a requirement rule, with the same build list as the package:</p>
+<pre>## Same build list as the package. Intune requirement rule: output String, operator Equals, value Applicable.
+$builds = @('19045', '26100', '26200', '17763')
+$build = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild
+if ($builds -contains [string]$build) { Write-Output 'Applicable' } else { Write-Output 'NotApplicable' }</pre>
+<p>In the app's <b>Requirements</b>, add a script requirement: output data type <b>String</b>, operator <b>Equals</b>, value <b>Applicable</b>. Keep the build list in step with the package lookup: when a line is added to one, add it to the other.</p>
+<p><b>Expected behaviour, to be confirmed.</b> Microsoft documents that a script requirement compares the script's output (STDOUT) with the value set in the rule when the script exits 0, and that <b>Not Applicable</b> is an app install status. It does not spell out that a device failing the requirement is reported as Not applicable, that the user gets no notification for it, or that the requirement is checked before detection and install. That is the behaviour widely seen in practice, and Ring 1 confirms it (section 4). If it turns out different, the 69001 backstop still means the device is never restarted.</p>
+<p><b>Tracking them:</b> open the app in Intune, go to <b>Device install status</b>, and filter on <b>Not applicable</b>. The list shows each device and its OS version, so you can see which builds are missing an MSU. Review it after each ring. If a build there should be patched, add its MSU to the package and its build to both lists. On a device, <code>AppWorkload.log</code> in <code>C:\ProgramData\Microsoft\IntuneManagementExtension\Logs</code> shows the requirement result.</p>
 </div></section>
 
 <section id="test"><div class="wrap">
@@ -295,7 +305,7 @@ exit 1</pre>
 <tr><td>Rollback</td><td>Uninstall exits 0 or 3010; after restart, detection says not patched</td></tr>
 <tr><td>Re-install</td><td>Works after the rollback</td></tr>
 <tr><td>Already patched</td><td>A second install exits 0 (wusa reports 2359302, already installed)</td></tr>
-<tr><td>Build not in the lookup</td><td>The package logs 'no MSU for this build' and exits 69001 without running wusa, with no dialog</td></tr>
+<tr><td>Build not in the lookup</td><td>The requirement script outputs NotApplicable. Run directly, the package logs 'no MSU for this build' and exits 69001 without running wusa, with no dialog</td></tr>
 </tbody></table>
 <p>Revert the checkpoint between tests. Attach the logs to the ticket.</p>
 <h3>Validate the exit codes</h3>
@@ -327,18 +337,19 @@ $run.ExitCode</pre>
 <tr><td>Install behaviour</td><td>System</td></tr>
 <tr><td>Device restart behaviour</td><td>Determine behaviour based on return codes</td></tr>
 <tr><td>Return codes</td><td>Set from the validated exit codes (below). Default for a zero-day: 0 Success, 1707 Success, 3010 <b>Hard reboot</b>, 1641 Hard reboot, 1618 Retry</td></tr>
-<tr><td>Assignment filter (optional)</td><td>OS version, so devices with no MSU in the lookup are not targeted</td></tr>
+<tr><td>Requirement rule</td><td><code>Requirement-&lt;CVE-ID&gt;.ps1</code>, output String Equals Applicable. Devices with no MSU show <b>Not applicable</b></td></tr>
 <tr><td>Detection rule</td><td><code>Detect-&lt;CVE-ID&gt;.ps1</code></td></tr>
 <tr><td>Assignment</td><td>Required, availability and deadline <b>As soon as possible</b>; Delivery Optimization priority per ring (below)</td></tr>
+<tr><td>End user notifications (assignment)</td><td><b>Show toast notifications for computer restarts</b>: users should see the restart countdown, but no install toasts (confirm in Ring 1)</td></tr>
 </tbody></table>
 <h3>Set the Intune return codes for the restart</h3>
 <p>Before Ring 1, edit the Intune app's return codes (the app's <b>Properties</b>, <b>Program</b>, <b>Return codes</b>) so they match the exit-code table from section 3 and the restart decision from section 5:</p>
 <ol>
 <li>Every code the package returns on success (normally 0) is <b>Success</b>, unless item 3 applies.</li>
 <li><b>3010 is Hard reboot</b> when the restart is enforced with the assignment's grace period (the section 5 default). Leave it as <b>Soft reboot</b> only if the restart is left to the user.</li>
-<li><b>If section 3 showed the 3010 is lost</b> (the package exits 0 where wusa returned 3010), set <b>0 to Hard reboot</b> too. Every successful install then restarts with the assignment's grace period. Devices that are already patched are not affected: detection finds them, so Intune never runs the install. Devices with no MSU in the lookup are not affected either: they exit 69001, not 0 (next items).</li>
+<li><b>If section 3 showed the 3010 is lost</b> (the package exits 0 where wusa returned 3010), set <b>0 to Hard reboot</b> too. Every successful install then restarts with the assignment's grace period. Devices that are already patched are not affected: detection finds them, so Intune never runs the install. Devices with no MSU in the lookup are not affected either: the requirement rule keeps them out (next items).</li>
 <li>1641 stays <b>Hard reboot</b>.</li>
-<li><b>69001 (no MSU for this build) is not added</b> to the return codes. Intune treats it as a failure and never restarts the device for it. Review those devices: either their OS build is missing from the lookup, or they should not be in the ring.</li>
+<li><b>69001 is not added</b> to the return codes. With the requirement rule in place it should never appear. If it does, the requirement script and the package lookup are out of step: fix them and upload the package again. It never restarts the device.</li>
 <li>Any other code seen in the test, such as a wusa failure code or a PSADT 600xx code, stays a <b>failure</b>. Do not map a failure to Success to make a ring look green.</li>
 <li>The timing of the restart is set per ring on the assignment: grace period, countdown dialog and snooze (section 5).</li>
 </ol>
@@ -361,7 +372,7 @@ $run.ExitCode</pre>
 <div class="two">
 <div><h3>Ring gates</h3>
 <ul>
-<li><b>Ring 1, Intune test group:</b> the packager's test devices, Required. Exit: Installed on every device, detection correct before and after the restart, nothing unexpected in the logs.</li>
+<li><b>Ring 1, Intune test group:</b> the packager's test devices, Required. Exit: Installed on every device, detection correct before and after the restart, nothing unexpected in the logs. Also put one test device whose build is <b>not</b> in the lookup into Ring 1, and confirm: it shows <b>Not applicable</b> in Device install status, the user gets no toast, there is no PSADT log for the package on it, and <code>AppWorkload.log</code> shows the requirement result. Record the result on the ticket; once confirmed, note it in this document.</li>
 <li><b>Ring 2, internal IT test group:</b> Required. Leave it for at least one working session so IT staff use their devices normally. Exit: no blocking issue reported, and the install rate is climbing with no repeated error code.</li>
 <li><b>Ring 3, small pilot:</b> the existing pilot group, Required. Give the service desk the user notice and the known issues first.</li>
 <li><b>Ring 4, broad:</b> assign the existing phased groups in order (10%, then 30%, then 60%), with the spacing agreed for this CVE (TBD). Before each wave, check the previous one's install status. Stop releasing waves if the failure pattern changes.</li>
@@ -520,13 +531,13 @@ $run.ExitCode</pre>
 <tr><td>Change approver (emergency CAB)</td><td>Approves the emergency change and the restart grace period (ASAP or longer).</td></tr>
 <tr><td>Service desk</td><td>Gets the user notice and the known-issue notes before the pilot ring starts.</td></tr>
 </tbody></table>
-<p><b>On the ticket and the change:</b> CVE and KB list, the source matrix with hashes, step 3 results and logs, each ring's install numbers when it closed, the Go/No-Go decision, the restart path and approver, and the final count of devices patched and restarted.</p>
+<p><b>On the ticket and the change:</b> CVE and KB list, the source matrix with hashes, step 3 results and logs, each ring's install numbers when it closed (including the Not applicable list), the Go/No-Go decision, the restart path and approver, and the final count of devices patched and restarted.</p>
 </div></section>
 </main>
 
 <footer><div class="wrap">
 <p>HTML version of <code>governance/zero-day-patch-process.md</code>; diagrams also in <code>governance/diagrams/zero-day-patch-process.drawio</code>.</p>
-<p>Sources: <a href="https://msrc.microsoft.com/update-guide">Microsoft Security Update Guide</a> for each CVE's KB table; <a href="https://catalog.update.microsoft.com">Microsoft Update Catalog</a>; PSAppDeployToolkit 4.1.8 source for <code>Start-ADTProcess</code> (<code>-SuccessExitCodes</code>, <code>-RebootExitCodes</code>) and <code>Install-ADTMSUpdates</code> (deprecated). Example CVE details: <a href="https://thehackernews.com/2026/12/critical-microsoft-aspnet-flaw-enables.html">The Hacker News</a> (CVE-2026-142748) and <a href="https://www.heise.de/en/news/Admin-overtime-Another-IIS-flaw-gets-an-unscheduled-Windows-update-11557147.html">heise</a> (CVE-2026-105519, KB5143579).</p>
+<p>Sources: <a href="https://msrc.microsoft.com/update-guide">Microsoft Security Update Guide</a> for each CVE's KB table; <a href="https://catalog.update.microsoft.com">Microsoft Update Catalog</a>; PSAppDeployToolkit 4.1.8 source for <code>Start-ADTProcess</code> (<code>-SuccessExitCodes</code>, <code>-RebootExitCodes</code>) and <code>Install-ADTMSUpdates</code> (deprecated). Microsoft Learn: <a href="https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32">Add and assign Win32 apps</a> (script requirements), <a href="https://learn.microsoft.com/en-us/intune/app-management/deployment/win32">Win32 app management</a> (end user notifications), <a href="https://learn.microsoft.com/en-us/intune/app-management/monitor-assignments">Monitor app information and assignments</a> (Not Applicable status). Example CVE details: <a href="https://thehackernews.com/2026/12/critical-microsoft-aspnet-flaw-enables.html">The Hacker News</a> (CVE-2026-142748) and <a href="https://www.heise.de/en/news/Admin-overtime-Another-IIS-flaw-gets-an-unscheduled-Windows-update-11557147.html">heise</a> (CVE-2026-105519, KB5143579).</p>
 </div></footer>
 <script>
 for (const t of document.querySelectorAll('table.stack')) {
