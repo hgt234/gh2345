@@ -63,9 +63,9 @@ a{color:var(--accText)}
 <h2>The short version</h2>
 <ol class="steps">
 <li><b>1. Source</b>Match every OS and patch target combination in the environment to its MSU. Download each from the Microsoft Update Catalog and check its signature and hash.</li>
-<li><b>2. Package</b>One PSADT 4.x package that picks the right MSU for the device. It closes blocking apps only if it must, installs silently and leaves the restart to the approved restart policy.</li>
-<li><b>3. Test locally</b>Install, restart, check detection, roll back and install again on a lab VM for each OS.</li>
-<li><b>4. Rings, condensed</b>Intune test group, internal IT test group (Required), small pilot, Go/No-Go, then the existing phased groups.</li>
+<li><b>2. Package</b>One PSADT 4.x package that picks the right MSU for the device's OS version. It closes blocking apps only if it must, installs silently and leaves the restart to the approved restart policy.</li>
+<li><b>3. Test locally</b>Install, restart, check detection, roll back and install again on a lab VM for each OS, and record the exit codes the package really returns.</li>
+<li><b>4. Rings, condensed</b>Set the Intune app's return codes from those exit codes, then Intune test group, internal IT test group (Required), small pilot, Go/No-Go, then the existing phased groups.</li>
 <li><b>5. Restart</b>3010 is set to Hard reboot and the Intune grace period controls the timing: short if ASAP is approved, longer (+4 hours, or as approved) if not.</li>
 <li><b>6. Legacy</b>The same PSADT source and detection script become a ConfigMgr application, deployed to collections that mirror the Intune rings.</li>
 </ol>
@@ -104,7 +104,7 @@ a{color:var(--accText)}
 <text x="105" y="66" font-weight="600">Zero-day declared</text><text x="105" y="84">CVE + KB list</text>
 <text x="345" y="66" font-weight="600">1. Source MSUs</text><text x="345" y="84">source matrix</text>
 <text x="585" y="66" font-weight="600">2. Package (PSADT)</text><text x="585" y="84">silent, no auto-restart</text>
-<text x="840" y="66" font-weight="600">3. Local test</text><text x="840" y="84">install, restart, rollback</text>
+<text x="840" y="62" font-weight="600">3. Local test</text><text x="840" y="79">install, restart, rollback</text><text x="840" y="94">exit codes recorded</text>
 <text x="95" y="216" font-weight="600">Ring 1</text><text x="95" y="234">Intune test group</text>
 <text x="285" y="216" font-weight="600">Ring 2</text><text x="285" y="234">Internal IT, Required</text>
 <text x="475" y="216" font-weight="600">Ring 3</text><text x="475" y="234">Small pilot</text>
@@ -126,7 +126,7 @@ a{color:var(--accText)}
 <thead><tr><th>Stage</th><th>Audience</th><th>Intune assignment</th><th>Exit check</th><th>Target time</th></tr></thead>
 <tbody>
 <tr><td>1. Source + 2. Package</td><td>Packager</td><td>None</td><td>MSUs verified, package reviewed</td><td>TBD</td></tr>
-<tr><td>3. Local test</td><td>Lab VM per OS</td><td>None</td><td>Install, restart, detection, rollback all pass</td><td>TBD</td></tr>
+<tr><td>3. Local test</td><td>Lab VM per OS</td><td>None</td><td>Install, restart, detection, rollback pass; exit codes recorded</td><td>TBD</td></tr>
 <tr><td>Ring 1: Intune test</td><td>Packager test devices</td><td>Required</td><td>Intune shows Installed on every test device; detection correct after restart</td><td>TBD</td></tr>
 <tr><td>Ring 2: Internal IT test</td><td>IT staff devices</td><td>Required, deadline ASAP</td><td>Installed rate and no blocking issues after one working session</td><td>TBD</td></tr>
 <tr><td>Ring 3: Small pilot</td><td>Existing pilot group</td><td>Required, deadline ASAP</td><td>Go/No-Go criteria (section 4)</td><td>TBD</td></tr>
@@ -158,115 +158,148 @@ a{color:var(--accText)}
 <section id="package"><div class="wrap">
 <h2>2. Build the package (PSADT 4.x)</h2>
 <p class="sub"><b>Entry:</b> step 1 complete; workspace staged on a clean packaging VM (Play 2 of the packager playbook). <b>Exit:</b> the packaging lead has reviewed the package (a second-packager review, compressed to the same day), and the <code>.intunewin</code> and the ConfigMgr source folder are on the filer.</p>
+<div class="note">This section shows <b>one way</b> to build the package: the simplest, and enough for most zero-days. The only thing that decides which MSU a device gets is its OS version (Windows 10 22H2, Windows 11 24H2, Server 2019 / 1809 and so on), so a short lookup written into the install script is all it needs. If a patch ever needs more than that (for example, a different MSU for each .NET version on the same OS), add the extra check to the lookup at that point.</div>
 <div class="two">
 <div>
-<h3>Layout</h3>
+<h3>Layout (example)</h3>
 <pre>ZeroDay-&lt;CVE-ID&gt;-&lt;yyyyMMdd&gt;/
-  Invoke-AppDeployToolkit.ps1       install, uninstall, repair
+  Invoke-AppDeployToolkit.ps1   install logic, OS lookup written in
   Invoke-AppDeployToolkit.exe
-  PSAppDeployToolkit/               current template, do not edit
+  PSAppDeployToolkit/           current template, do not edit
   Files/
-    Win11-24H2-x64-&lt;target-version&gt;/ one folder per matrix row
-      windows11.0-kb&lt;number&gt;-x64_&lt;hash&gt;.msu
-    Win10-22H2-x64-&lt;target-version&gt;/
-    Server2019-x64-&lt;target-version&gt;/
-  SupportFiles/
-    PatchMap.psd1                   OS build + patch target version
-                                    -&gt; folder, KB, fixed file version
+    windows10.0-kb&lt;number&gt;-x64_&lt;hash&gt;.msu   Win 10 22H2
+    windows11.0-kb&lt;number&gt;-x64_&lt;hash&gt;.msu   Win 11 24H2, 25H2
+    windows10.0-kb&lt;number&gt;-x64_&lt;hash&gt;.msu   Server 2019 (1809)
 docs/
-  Detect-&lt;CVE-ID&gt;.ps1               Intune and ConfigMgr detection
-  Requirement-&lt;CVE-ID&gt;.ps1          Intune requirement rule
-  README.md                         matrix, hashes, KB links, results</pre>
+  Detect-&lt;CVE-ID&gt;.ps1           Intune and ConfigMgr detection
+  README.md                     source matrix, hashes, results</pre>
 </div>
 <div>
 <h3>Why one package</h3>
-<p>One package holds every MSU, in one folder per matrix row. The install script reads the device's OS build and patch target version and installs only from the matching folder. That gives one Intune app and one ConfigMgr application for the whole environment, instead of one per OS.</p>
-<p><code>PatchMap.psd1</code> is the only place the matrix lives. The install, detection and requirement scripts all read it, so a corrected KB is changed in one place.</p>
+<p>All the MSUs sit at the root of <code>Files</code>, and the install script picks the one for the device's OS build. That gives one Intune app and one ConfigMgr application for the whole environment, instead of one per OS.</p>
+<p>The lookup is keyed on the <b>build number</b>, not the version name. "22H2" is both Windows 10 (build 19045) and Windows 11 (build 22621), so the name alone can pick the wrong MSU.</p>
 </div>
 </div>
 <figure>
-<svg viewBox="0 0 960 250" role="img" aria-label="Install logic: read device build and patch target version; if no row in the patch map, exit as not applicable; if the fixed file version is already present, exit 0; if blocking processes run, close listed apps or stop IIS services; install the MSU with wusa quiet and norestart and return its exit code.">
+<svg viewBox="0 0 960 250" role="img" aria-label="Example install logic: read the OS build; if the build is not in the lookup, log and exit 0; if blocking processes run, close listed apps or stop IIS services; then run wusa on that MSU with quiet and norestart through Start-ADTProcess and return its exit code.">
 <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
 <g fill="none" stroke="currentColor" stroke-width="1.5">
-<rect x="10" y="30" width="160" height="64" rx="8"/>
-<path d="M285 22L365 62L285 102L205 62Z"/>
-<path d="M480 22L560 62L480 102L400 62Z"/>
-<path d="M675 22L755 62L675 102L595 62Z"/>
-<rect x="790" y="30" width="160" height="64" rx="8" stroke="#ff4f00" stroke-width="2.5"/>
-<line x1="170" y1="62" x2="203" y2="62" marker-end="url(#a2)"/>
-<line x1="365" y1="62" x2="398" y2="62" marker-end="url(#a2)"/>
-<line x1="560" y1="62" x2="593" y2="62" marker-end="url(#a2)"/>
-<line x1="755" y1="62" x2="788" y2="62" marker-end="url(#a2)"/>
-<line x1="285" y1="102" x2="285" y2="148" marker-end="url(#a2)"/>
-<line x1="480" y1="102" x2="480" y2="148" marker-end="url(#a2)"/>
-<line x1="675" y1="102" x2="675" y2="148" marker-end="url(#a2)"/>
-<polyline points="755,190 870,190 870,96" marker-end="url(#a2)"/>
-<rect x="215" y="150" width="140" height="70" rx="8" stroke-dasharray="4 3"/>
-<rect x="410" y="150" width="140" height="70" rx="8" stroke-dasharray="4 3"/>
-<rect x="595" y="150" width="160" height="80" rx="8"/>
+<rect x="10" y="30" width="170" height="64" rx="8"/>
+<path d="M330 22L410 62L330 102L250 62Z"/>
+<path d="M560 22L640 62L560 102L480 62Z"/>
+<rect x="710" y="26" width="240" height="72" rx="8" stroke="#ff4f00" stroke-width="2.5"/>
+<line x1="180" y1="62" x2="248" y2="62" marker-end="url(#a2)"/>
+<line x1="410" y1="62" x2="478" y2="62" marker-end="url(#a2)"/>
+<line x1="640" y1="62" x2="708" y2="62" marker-end="url(#a2)"/>
+<line x1="330" y1="102" x2="330" y2="148" marker-end="url(#a2)"/>
+<line x1="560" y1="102" x2="560" y2="148" marker-end="url(#a2)"/>
+<polyline points="650,182 830,182 830,100" marker-end="url(#a2)"/>
+<rect x="245" y="150" width="170" height="64" rx="8" stroke-dasharray="4 3"/>
+<rect x="470" y="150" width="180" height="64" rx="8"/>
 </g>
 <g fill="currentColor" font-size="13" text-anchor="middle" font-family="Segoe UI,system-ui,sans-serif">
-<text x="90" y="58" font-weight="600">Read device</text><text x="90" y="76">build, arch, target</text>
-<text x="285" y="58" font-weight="600">Row in</text><text x="285" y="74" font-weight="600">PatchMap?</text>
-<text x="480" y="58" font-weight="600">Fixed version</text><text x="480" y="74" font-weight="600">present?</text>
-<text x="675" y="58" font-weight="600">Blocking</text><text x="675" y="74" font-weight="600">processes?</text>
-<text x="870" y="56" font-weight="600">Install MSU</text><text x="870" y="74">wusa /quiet /norestart</text>
-<text x="381" y="54" font-size="12">yes</text><text x="576" y="54" font-size="12">no</text><text x="772" y="54" font-size="12">no</text>
-<text x="297" y="130" font-size="12" text-anchor="start">no</text><text x="492" y="130" font-size="12" text-anchor="start">yes</text><text x="687" y="130" font-size="12" text-anchor="start">yes</text>
-<text x="285" y="178">Not applicable</text><text x="285" y="196">log, exit 0</text>
-<text x="480" y="178">Already patched</text><text x="480" y="196">log, exit 0</text>
-<text x="675" y="176">Close listed apps</text><text x="675" y="194">server: stop</text><text x="675" y="212">W3SVC and WAS</text>
+<text x="95" y="58" font-weight="600">Read CurrentBuild</text><text x="95" y="76">from the registry</text>
+<text x="330" y="58" font-weight="600">Build in the</text><text x="330" y="74" font-weight="600">lookup?</text>
+<text x="560" y="58" font-weight="600">Blocking</text><text x="560" y="74" font-weight="600">processes?</text>
+<text x="830" y="52" font-weight="600">wusa that MSU</text><text x="830" y="70">/quiet /norestart</text><text x="830" y="88">via Start-ADTProcess</text>
+<text x="444" y="54" font-size="12">yes</text><text x="674" y="54" font-size="12">no</text>
+<text x="342" y="130" font-size="12" text-anchor="start">no</text><text x="572" y="130" font-size="12" text-anchor="start">yes</text>
+<text x="330" y="178">No MSU for this build</text><text x="330" y="196">log, exit 0</text>
+<text x="560" y="178">Close listed apps</text><text x="560" y="196">server: stop W3SVC, WAS</text>
 </g>
 </svg>
-<figcaption>The package installs only the MSU for the device's row and returns the code wusa gives, so the deployment can act on it.</figcaption>
+<figcaption>Example install logic. The package returns the code wusa gives, so the deployment can act on it.</figcaption>
 </figure>
-<h3>What the package must do</h3>
-<ul>
-<li><b>Install silently.</b> The Intune and ConfigMgr command line is <code>Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Silent</code>. In Silent mode the user sees no prompts.</li>
-<li><b>Install only the matching MSU.</b> PSADT's <code>Install-ADTMSUpdates</code> installs every MSU it finds under the folder it is given, so point it at the matching row folder, never at <code>Files</code> itself. It skips a KB that <code>Test-ADTMSUpdates</code> reports as already installed.</li>
-<li><b>Close app dependencies only when the KB or the lab test shows they block the install.</b> Use the template's close-apps step with an explicit process list. On a server running IIS, stop <code>W3SVC</code> and <code>WAS</code> before the install and start them again after it. Do not try to close every process that uses the patch target on a workstation: files in use are replaced at the next restart, and wusa returns 3010.</li>
-<li><b>Do not restart by default.</b> The package passes <code>/norestart</code> to wusa. The restart is controlled in one place, chosen in section 5: normally the Intune grace period (or ConfigMgr restart settings), or PSADT's restart prompt in the package. Never both.</li>
-<li><b>Return the real code.</b> Exit 3010 when the MSU asks for a restart, so Intune and ConfigMgr can apply the restart policy. Confirm this in the local test: the restart behaviour depends on it.</li>
-<li><b>Log</b> to the PSADT default location, <code>C:\Windows\Logs\Software</code>, as the packager playbook requires. Also keep the CBS log path in the README for support.</li>
-<li><b>Uninstall (rollback):</b> <code>wusa.exe /uninstall /kb:&lt;number&gt; /quiet /norestart</code> for the device's row. Some updates cannot be removed. If the lab test shows this one cannot, write that on the ticket before Ring 1, because the rollback plan changes to "fix forward".</li>
-</ul>
+<h3>Install section of Invoke-AppDeployToolkit.ps1 (example)</h3>
+<pre>## One line per OS version in the source matrix: build number = MSU file name in Files.
+$msuByBuild = @{
+    '19045' = 'windows10.0-kb&lt;number&gt;-x64_&lt;hash&gt;.msu'   # Windows 10 22H2
+    '26100' = 'windows11.0-kb&lt;number&gt;-x64_&lt;hash&gt;.msu'   # Windows 11 24H2
+    '26200' = 'windows11.0-kb&lt;number&gt;-x64_&lt;hash&gt;.msu'   # Windows 11 25H2
+    '17763' = 'windows10.0-kb&lt;number&gt;-x64_&lt;hash&gt;.msu'   # Server 2019 (1809)
+}
+
+$os = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+$msuName = $msuByBuild[[string]$os.CurrentBuild]
+if (-not $msuName) {
+    Write-ADTLogEntry -Message "No MSU for build $($os.CurrentBuild) ($($os.DisplayVersion)). Nothing to install." -Severity 2
+    return
+}
+
+Write-ADTLogEntry -Message "Build $($os.CurrentBuild) ($($os.DisplayVersion)): installing $msuName."
+Start-ADTProcess -FilePath "$([System.Environment]::SystemDirectory)\wusa.exe" `
+    -ArgumentList "`"$(Join-Path -Path $adtSession.DirFiles -ChildPath $msuName)`" /quiet /norestart" `
+    -WindowStyle Hidden -SuccessExitCodes 0, 2359302 -RebootExitCodes 3010</pre>
 <table class="stack">
 <thead><tr><th>wusa exit code</th><th>Meaning</th><th>Package does</th></tr></thead>
 <tbody>
 <tr><td>0</td><td>Installed</td><td>Exit 0</td></tr>
+<tr><td>2359302 (0x240006)</td><td>Already installed</td><td>Exit 0 (listed as a success code)</td></tr>
 <tr><td>3010</td><td>Installed, restart needed</td><td>Exit 3010; the deployment handles the restart</td></tr>
-<tr><td>0x240006 (2359302)</td><td>Already installed</td><td>Exit 0</td></tr>
-<tr><td>0x80240017</td><td>Not applicable to this device</td><td>Log and fail: the map row is wrong</td></tr>
-<tr><td>Anything else</td><td>Failed</td><td>Log and return the code</td></tr>
+<tr><td>Anything else, e.g. 0x80240017</td><td>Failed, or not applicable (usually the wrong MSU for that build)</td><td>Fail with that code</td></tr>
 </tbody></table>
-<h3>Detection</h3>
-<p>Detect the <b>fix</b>, not the KB. A later cumulative update supersedes this one and the KB number disappears, but the patched file stays at the fixed version or higher.</p>
+<h3>Notes on the example</h3>
 <ul>
-<li>Primary: the file version of one file from the KB's File information list (for the .NET example, <code>System.Web.dll</code> under <code>%WINDIR%\Microsoft.NET\Framework64\v4.0.30319</code>) is at least the fixed version for the device's row.</li>
-<li>Fallback: <code>Get-HotFix -Id KB&lt;number&gt;</code> when the KB has no usable file list.</li>
-<li>The script writes a line to STDOUT and exits 0 only when the device is patched. Intune and ConfigMgr both read that as installed, so one script serves both.</li>
+<li><b>Why not <code>Install-ADTMSUpdates</code>.</b> It takes a folder rather than one file, ignores every wusa exit code (so it never returns 3010), and PSADT 4.1.8 marks it as deprecated, to be removed in 4.2.0.</li>
+<li><b>Server 2025 and Windows 11 24H2 share build 26100.</b> If you have both and they need different MSUs, add the <code>InstallationType</code> value (<code>Client</code> or <code>Server</code>) from the same registry key to the lookup.</li>
+<li><b>ARM64.</b> The example assumes x64 only. If you have ARM64 devices, their MSUs differ: add the architecture to the lookup.</li>
+<li><b>Devices with no line in the lookup</b> log a warning and exit 0, and detection then reports them as not installed. To keep them out of the ring numbers, use an Intune assignment filter on OS version so they are never targeted.</li>
 </ul>
-<h3>Requirement rule (Intune)</h3>
-<p>Add <code>Requirement-&lt;CVE-ID&gt;.ps1</code> as a requirement rule. Devices that are not in the map then show <b>Not applicable</b> instead of <b>Failed</b>, and the failure count in each ring stays honest.</p>
+<h3>What the package must do</h3>
+<ul>
+<li><b>Install silently.</b> The Intune and ConfigMgr command line is <code>Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Silent</code>. In Silent mode the user sees no prompts.</li>
+<li><b>Close app dependencies only when the KB or the lab test shows they block the install.</b> Use the template's close-apps step with an explicit process list. On a server running IIS, stop <code>W3SVC</code> and <code>WAS</code> before the install and start them again after it. Do not try to close every process that uses the patch target on a workstation: files in use are replaced at the next restart, and wusa returns 3010.</li>
+<li><b>Never restart from the package.</b> The package passes <code>/norestart</code> to wusa and does not use PSADT's restart prompt. Intune is the control plane for restarts (ConfigMgr for legacy devices): the app's return codes and each assignment's grace period decide when the device restarts (sections 4 and 5).</li>
+<li><b>Return the real code.</b> The package should exit 3010 when wusa asks for a restart, so Intune and ConfigMgr can apply the restart policy. Confirm this in the local test: the restart behaviour depends on it.</li>
+<li><b>Log</b> to the PSADT default location, <code>C:\Windows\Logs\Software</code>, as the packager playbook requires. Also keep the CBS log path in the README for support.</li>
+<li><b>Uninstall (rollback):</b> <code>wusa.exe /uninstall /kb:&lt;number&gt; /quiet /norestart</code>, with the KB for the device's build. Some updates cannot be removed. If the lab test shows this one cannot, write that on the ticket before Ring 1, because the rollback plan changes to "fix forward".</li>
+</ul>
+<h3>Detection (example)</h3>
+<p>The simplest detection uses the same build lookup, with the KB number instead of the file name:</p>
+<pre>$kbByBuild = @{ '19045' = 'KB&lt;number&gt;'; '26100' = 'KB&lt;number&gt;'; '26200' = 'KB&lt;number&gt;'; '17763' = 'KB&lt;number&gt;' }
+$build = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild
+$kb = $kbByBuild[[string]$build]
+if ($kb -and (Get-HotFix -Id $kb -ErrorAction SilentlyContinue)) { Write-Output "$kb installed"; exit 0 }
+exit 1</pre>
+<ul>
+<li>It writes a line to STDOUT and exits 0 only when the device is patched. Intune and ConfigMgr both read that as installed, so one script serves both.</li>
+<li>A later cumulative update can replace this KB, and then the check stops finding it. That does not matter during the zero-day rollout. If the app will stay assigned for months, check instead that one file from the KB's File information list is at or above the fixed version.</li>
+</ul>
 </div></section>
 
 <section id="test"><div class="wrap">
 <h2>3. Local test</h2>
-<p class="sub"><b>Entry:</b> reviewed package; one lab VM (checkpoint taken) for each OS row in the matrix, or at least one per OS family when time is short. Run every test as SYSTEM, the way Intune and ConfigMgr run it. <b>Exit:</b> all tests pass on every OS row tested. A failure goes back to step 2.</p>
+<p class="sub"><b>Entry:</b> reviewed package; one lab VM (checkpoint taken) for each OS version in the lookup, or at least one per OS family when time is short. Run every test as SYSTEM, the way Intune and ConfigMgr run it. <b>Exit:</b> all tests pass on every OS version tested, and the exit-code table below is complete and matches the "Package should exit" column. A failure goes back to step 2.</p>
 <table class="stack">
 <thead><tr><th>Test</th><th>Pass when</th></tr></thead>
 <tbody>
-<tr><td>Install, silent</td><td>No UI; PSADT log shows the right row folder; exit 0 or 3010</td></tr>
+<tr><td>Install, silent</td><td>No UI; PSADT log shows the right build and MSU; exit 0 or 3010</td></tr>
 <tr><td>Detection before restart</td><td>Matches what the KB says: some fixes only show after the restart</td></tr>
 <tr><td>Restart</td><td>Device comes back; no rollback of the update at boot</td></tr>
 <tr><td>Detection after restart</td><td>Patched</td></tr>
 <tr><td>Functional check</td><td>An app that uses the patch target still starts (on a server, the sites or services it hosts)</td></tr>
 <tr><td>Rollback</td><td>Uninstall exits 0 or 3010; after restart, detection says not patched</td></tr>
 <tr><td>Re-install</td><td>Works after the rollback</td></tr>
-<tr><td>Already patched</td><td>A second install exits 0 without running wusa</td></tr>
-<tr><td>Wrong OS</td><td>On a device with no row, the requirement script returns not applicable</td></tr>
+<tr><td>Already patched</td><td>A second install exits 0 (wusa reports 2359302, already installed)</td></tr>
+<tr><td>Build not in the lookup</td><td>The package logs 'no MSU for this build' and exits 0 without running wusa</td></tr>
 </tbody></table>
 <p>Revert the checkpoint between tests. Attach the logs to the ticket.</p>
+<h3>Validate the exit codes</h3>
+<p>Section 4 sets the Intune return codes from what the package really returns, so record the codes here, before Ring 1. Run each case as SYSTEM (<code>psexec -s</code> or a scheduled task, as in the packager playbook) and capture the package's own exit code:</p>
+<pre>$run = Start-Process -FilePath '.\Invoke-AppDeployToolkit.exe' -ArgumentList '-DeploymentType Install -DeployMode Silent' -Wait -PassThru
+$run.ExitCode</pre>
+<p>Compare it with the wusa exit code that <code>Start-ADTProcess</code> writes to the PSADT log.</p>
+<table class="stack">
+<thead><tr><th>Case</th><th>How to produce it</th><th>wusa code (PSADT log)</th><th>Package should exit</th><th>Observed</th></tr></thead>
+<tbody>
+<tr><td>Install, restart needed</td><td>Fresh install from the checkpoint</td><td>3010</td><td>3010</td><td></td></tr>
+<tr><td>Install, no restart needed</td><td>Only if the KB says no restart</td><td>0</td><td>0</td><td></td></tr>
+<tr><td>Already installed</td><td>Install again after the restart</td><td>2359302</td><td>0</td><td></td></tr>
+<tr><td>Build not in the lookup</td><td>VM with an OS version that has no line</td><td>wusa not run</td><td>0</td><td></td></tr>
+<tr><td>Wrong MSU</td><td>Point one lookup line at another OS's MSU, on a throwaway checkpoint</td><td>0x80240017 (-2145124329)</td><td>A failure code, not 0</td><td></td></tr>
+<tr><td>Uninstall</td><td>Rollback test</td><td>0 or 3010</td><td>0 or 3010</td><td></td></tr>
+</tbody></table>
+<p>Put the completed table on the ticket. If the package exits 0 where wusa returned 3010, the restart code is being lost. Intune still controls the restart: in section 4, set return code 0 to <b>Hard reboot</b> as well, and note it on the ticket.</p>
 </div></section>
 
 <section id="deploy"><div class="wrap">
@@ -279,11 +312,22 @@ docs/
 <tr><td>Install / uninstall command</td><td><code>Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Silent</code> / <code>... -DeploymentType Uninstall -DeployMode Silent</code></td></tr>
 <tr><td>Install behaviour</td><td>System</td></tr>
 <tr><td>Device restart behaviour</td><td>Determine behaviour based on return codes</td></tr>
-<tr><td>Return codes</td><td>0 Success, 1707 Success, 3010 <b>Hard reboot</b> (the assignment's grace period sets the timing; see section 5), 1641 Hard reboot, 1618 Retry</td></tr>
-<tr><td>Requirement rule</td><td><code>Requirement-&lt;CVE-ID&gt;.ps1</code></td></tr>
+<tr><td>Return codes</td><td>Set from the validated exit codes (below). Default for a zero-day: 0 Success, 1707 Success, 3010 <b>Hard reboot</b>, 1641 Hard reboot, 1618 Retry</td></tr>
+<tr><td>Assignment filter (optional)</td><td>OS version, so devices with no MSU in the lookup are not targeted</td></tr>
 <tr><td>Detection rule</td><td><code>Detect-&lt;CVE-ID&gt;.ps1</code></td></tr>
 <tr><td>Assignment</td><td>Required, availability and deadline <b>As soon as possible</b>, Delivery Optimization priority <b>foreground</b></td></tr>
 </tbody></table>
+<h3>Set the Intune return codes for the restart</h3>
+<p>Before Ring 1, edit the Intune app's return codes (the app's <b>Properties</b>, <b>Program</b>, <b>Return codes</b>) so they match the exit-code table from section 3 and the restart decision from section 5:</p>
+<ol>
+<li>Every code the package returns on success (normally 0) is <b>Success</b>, unless item 3 applies.</li>
+<li><b>3010 is Hard reboot</b> when the restart is enforced with the assignment's grace period (the section 5 default). Leave it as <b>Soft reboot</b> only if the restart is left to the user.</li>
+<li><b>If section 3 showed the 3010 is lost</b> (the package exits 0 where wusa returned 3010), set <b>0 to Hard reboot</b> too. Every successful install then restarts with the assignment's grace period. Devices that are already patched are not affected: detection finds them, so Intune never runs the install. Devices with no MSU in the lookup would restart for nothing, so keep them out with the assignment filter.</li>
+<li>1641 stays <b>Hard reboot</b>.</li>
+<li>Any other code seen in the test, such as a wusa failure code or a PSADT 600xx code, stays a <b>failure</b>. Do not map a failure to Success to make a ring look green.</li>
+<li>The timing of the restart is set per ring on the assignment: grace period, countdown dialog and snooze (section 5).</li>
+</ol>
+<p>Return codes belong to the app, so they apply to every ring at once. Set them before Ring 1 and change them mid-rollout only if the restart decision changes; record any change on the change record. In ConfigMgr, set the same mapping on the deployment type's <b>Return Codes</b> tab.</p>
 <p>Intune checks for Win32 app changes about once an hour. To speed up a ring, use the bulk <b>Sync</b> device action on its devices after you assign it.</p>
 <div class="two">
 <div><h3>Ring gates</h3>
@@ -308,7 +352,7 @@ docs/
 <section id="restart"><div class="wrap">
 <h2>5. Restart decision: 3010 is always Hard reboot; the approval only sets the grace period</h2>
 <p class="sub">The KB article's Restart requirement section says whether a restart is needed. If it says the update may need one, plan as though it always does. The device is not protected until it has restarted.</p>
-<p>To keep it simple, the restart is always enforced the same way: return code 3010 on the Intune app is set to <b>Hard reboot</b>, and the <b>restart grace period</b> on the assignment decides how long users have before the restart. Only the length of the grace period changes, depending on what the change approver agrees. For a zero-day, <b>ask for approval to restart as soon as possible</b> by default.</p>
+<p>To keep it simple, the restart is always enforced the same way, in Intune: return code 3010 on the Intune app is set to <b>Hard reboot</b> (and 0 as well, if section 3 showed the 3010 is lost), and the <b>restart grace period</b> on the assignment decides how long users have before the restart. Only the length of the grace period changes, depending on what the change approver agrees. For a zero-day, <b>ask for approval to restart as soon as possible</b> by default.</p>
 <figure>
 <svg viewBox="0 0 1000 300" role="img" aria-label="Restart decision: if the KB says no restart is needed, 3010 is not expected. If a restart is needed, ask for approval to restart as soon as possible. If approved, use a short grace period; if not, a longer grace period of four hours or as approved. Both use Intune return code 3010 as hard reboot with a countdown and one snooze, and a device is done when patched and restarted.">
 <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
@@ -361,9 +405,9 @@ docs/
 </tbody></table>
 <h3>Things to know</h3>
 <ul>
-<li><b>Return codes belong to the app; grace periods belong to the assignment.</b> Set 3010 to Hard reboot once, before Ring 1. Each ring's assignment can then have its own grace period.</li>
+<li><b>Return codes belong to the app; grace periods belong to the assignment.</b> Set 3010 to Hard reboot once, before Ring 1, after the exit codes are validated (section 3) and the return codes are set (section 4). Each ring's assignment can then have its own grace period.</li>
 <li><b>The grace period starts when the install finishes on each device, not at a set time.</b> A device that installs at 10:00 with a 4-hour grace period restarts at about 14:00. If the restart has to happen at a specific time (for example, after business hours), there are two options. Set the assignment's installation deadline so the installs finish late in the day. Or keep 3010 as Soft reboot and use an Intune Remediation scheduled to run <b>Once</b> at that date and time to restart the devices still pending.</li>
-<li><b>PSADT can control the restart instead</b> (its restart prompt and countdown in the package). Use either PSADT or the Intune grace period for a deployment, never both, and record which on the change.</li>
+<li><b>Intune is the control plane for restarts.</b> The package never restarts the device and PSADT's restart prompt is not used. Restarts come only from the Intune app's return codes and each assignment's grace period (the deployment's restart settings in ConfigMgr for legacy devices).</li>
 </ul>
 <p><b>Exit:</b> the change record shows the grace period used and who approved it. The ring report counts a device as done only when it is <b>patched and restarted</b>.</p>
 </div></section>
@@ -407,7 +451,7 @@ docs/
 <tr><td>Deployment type</td><td>Script installer; content location is the PSADT source folder</td></tr>
 <tr><td>Install / uninstall</td><td>The same command lines as Intune</td></tr>
 <tr><td>Detection</td><td>Script, the same <code>Detect-&lt;CVE-ID&gt;.ps1</code> (STDOUT output plus exit 0 means installed)</td></tr>
-<tr><td>Return codes</td><td>3010 soft reboot (the default list already has it)</td></tr>
+<tr><td>Return codes</td><td>The same mapping as the Intune app, from the validated exit codes (section 4)</td></tr>
 <tr><td>Install behaviour</td><td>Install for system, whether or not a user is logged on</td></tr>
 <tr><td>Deployment</td><td>Required, deadline as soon as possible; restart setting from section 5</td></tr>
 <tr><td>Rings</td><td>Collections that mirror the Intune rings: test, IT, pilot, then phased waves</td></tr>
@@ -427,9 +471,9 @@ docs/
 </div>
 <h3>How the process applies</h3>
 <ol>
-<li><b>Source.</b> From the MSRC table for CVE-2026-142748, build the source matrix (the patch target is .NET Framework): Windows 11 24H2/25H2 (.NET 4.8.1), Windows 10 22H2 (4.8 or 4.8.1, two different MSUs), and each Server version in the environment. Fill in the KB number and the fixed <code>System.Web.dll</code> version for each row from its KB page. Check which .NET Framework version a sample of Windows 10 devices has, because the right Windows 10 MSU depends on it.</li>
+<li><b>Source.</b> From the MSRC table for CVE-2026-142748, build the source matrix (the patch target is .NET Framework): Windows 11 24H2/25H2 (.NET 4.8.1), Windows 10 22H2 and each Server version in the environment, with the KB number for each from its KB page. Windows 10 22H2 has two MSUs here, one for .NET 4.8 and one for 4.8.1. If all your Windows 10 devices are on the same .NET version, one line in the lookup covers them. If they are mixed, this is the case for adding a .NET version check to the lookup.</li>
 <li><b>Decide the OS update route.</b> For CVE-2026-105519, decide whether KB5143579 goes out through Windows Update for Business (expedite) or as a package. Record the choice on the ticket.</li>
-<li><b>Package.</b> One PSADT package, one row folder per MSU. Close no processes on workstations. On IIS servers, stop and start <code>W3SVC</code> and <code>WAS</code> around the install.</li>
+<li><b>Package.</b> One PSADT package, with the MSUs at the root of <code>Files</code> and one lookup line per OS build. Close no processes on workstations. On IIS servers, stop and start <code>W3SVC</code> and <code>WAS</code> around the install.</li>
 <li><b>Rings.</b> Servers running IIS with classic ASP.NET carry the risk, so security may ask that they go first. Use the ConfigMgr or server-patching rings for those, with the same package. Workstations follow the Intune rings.</li>
 <li><b>Restart.</b> The KB says a restart is needed if files are in use, and CVE-2026-105519 is exploited, so ask for ASAP approval. If it is refused, install during the day with the longer grace period that was approved.</li>
 <li><b>Beyond patching (servers):</b> security should check for exposed ASP.NET machine keys on IIS servers. Rotating the keys does not remove a compromise that has already happened. This is a security task, not a packaging task, but the ticket should show it was handed over.</li>
@@ -453,7 +497,7 @@ docs/
 
 <footer><div class="wrap">
 <p>HTML version of <code>governance/zero-day-patch-process.md</code>; diagrams also in <code>governance/diagrams/zero-day-patch-process.drawio</code>.</p>
-<p>Sources: <a href="https://msrc.microsoft.com/update-guide">Microsoft Security Update Guide</a> for each CVE's KB table; <a href="https://catalog.update.microsoft.com">Microsoft Update Catalog</a>; PSAppDeployToolkit 4 reference for <code>Install-ADTMSUpdates</code> and <code>Test-ADTMSUpdates</code>. Example CVE details: <a href="https://thehackernews.com/2026/12/critical-microsoft-aspnet-flaw-enables.html">The Hacker News</a> (CVE-2026-142748) and <a href="https://www.heise.de/en/news/Admin-overtime-Another-IIS-flaw-gets-an-unscheduled-Windows-update-11557147.html">heise</a> (CVE-2026-105519, KB5143579).</p>
+<p>Sources: <a href="https://msrc.microsoft.com/update-guide">Microsoft Security Update Guide</a> for each CVE's KB table; <a href="https://catalog.update.microsoft.com">Microsoft Update Catalog</a>; PSAppDeployToolkit 4.1.8 source for <code>Start-ADTProcess</code> (<code>-SuccessExitCodes</code>, <code>-RebootExitCodes</code>) and <code>Install-ADTMSUpdates</code> (deprecated). Example CVE details: <a href="https://thehackernews.com/2026/12/critical-microsoft-aspnet-flaw-enables.html">The Hacker News</a> (CVE-2026-142748) and <a href="https://www.heise.de/en/news/Admin-overtime-Another-IIS-flaw-gets-an-unscheduled-Windows-update-11557147.html">heise</a> (CVE-2026-105519, KB5143579).</p>
 </div></footer>
 <script>
 for (const t of document.querySelectorAll('table.stack')) {
