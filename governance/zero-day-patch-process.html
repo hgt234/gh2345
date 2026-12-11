@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zero-day patch process</title>
+<!-- HTML variant of zero-day-patch-process.md. Keep the two in step: change the Markdown first. Self-contained: no external fonts or scripts. -->
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--card:light-dark(#f7f7f8,#1d1e21);--ink:light-dark(#0b0b0c,#ececee);--mute:light-dark(#4a4c52,#a7a9b0);--line:light-dark(#c9cbd0,#34363b);--th:light-dark(#dcdde0,#26282c);--acc:#ff4f00;--accText:light-dark(#b83800,#ff7a3d)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;overflow-x:clip}
+pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere;font:0.9em Consolas,"Cascadia Mono",ui-monospace,monospace}html{scroll-padding-top:64px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 clamp(16px,4vw,40px)}
+header{background:#0b0b0c;color:#ececee;padding:36px 0 26px}
+header .wrap{display:grid;gap:12px}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.08;font-weight:600;margin:0;max-width:24ch}
+.lede{font-size:18px;max-width:72ch;color:#c9cbd0;margin:0}
+.meta{font-size:14px;color:#a7a9b0;margin:0}
+.meta b{color:#ececee;font-weight:600}
+nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
+nav .scroll{display:flex;gap:2px;padding:6px 0;white-space:nowrap}
+nav a{flex:none;color:var(--ink);text-decoration:none;font-size:14px;padding:10px 12px;border-radius:6px}
+nav a:hover,nav a:focus-visible{background:var(--card);outline:2px solid var(--acc);outline-offset:-2px}
+@media(max-width:900px){nav{position:static}}
+section{padding:36px 0;border-bottom:1px solid var(--line)}
+h2{font-size:clamp(23px,3vw,30px);line-height:1.18;font-weight:600;margin:0 0 12px;max-width:44ch}
+h3{font-size:18px;font-weight:600;margin:24px 0 8px}
+p,li{max-width:76ch}
+.sub{color:var(--mute);margin-top:0}
+figure{margin:20px 0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+figure svg{display:block;width:100%;height:auto;color:var(--ink)}
+figcaption{font-size:14px;color:var(--mute);margin-top:10px;max-width:90ch}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;padding:0;margin:20px 0;list-style:none}
+.steps li{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;font-size:15px}
+.steps b{display:block;margin-bottom:4px}
+table{border-collapse:collapse;width:100%;margin:16px 0;font-size:15px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{font-weight:600;background:var(--th)}
+.note{border-left:4px solid var(--acc);background:var(--card);padding:12px 16px;margin:16px 0;max-width:84ch}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.two>div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+.two h3{margin-top:0}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.45}
+footer{padding:24px 0 44px;font-size:14px;color:var(--mute)}
+a{color:var(--accText)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+@media print{nav{display:none}header{background:none;color:#000}.lede,.meta,.meta b{color:#000}section{break-inside:auto}figure{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<h1>Zero-day patch process: package and deploy with Intune and ConfigMgr</h1>
+<p class="lede">For an emergency Microsoft update (MSU) that has to go out faster than the monthly cycle: match every OS and patch target to its MSU, wrap them in one silent PSADT package, and take it through the usual rings on a condensed timeline. Intune is the main delivery platform. Configuration Manager (ConfigMgr/SCCM) delivers the same package to legacy devices that Intune does not manage.</p>
+<p class="meta"><b>Audience:</b> EUC packagers, the packaging lead, and the approvers who sign off rings and restarts.</p>
+</div></header>
+
+<nav aria-label="Sections"><div class="wrap scroll">
+<a href="#flow">Flow</a><a href="#rings-timeline">Rings</a><a href="#source">1 Source</a><a href="#package">2 Package</a><a href="#test">3 Local test</a><a href="#deploy">4 Deployment</a><a href="#restart">5 Restart</a><a href="#configmgr">6 ConfigMgr</a><a href="#example">.NET example</a><a href="#roles">Roles and records</a>
+</div></nav>
+
+<main>
+<section id="flow"><div class="wrap">
+<h2>The short version</h2>
+<ol class="steps">
+<li><b>1. Source</b>Match every OS and patch target combination in the environment to its MSU. Download each from the Microsoft Update Catalog and check its signature and hash.</li>
+<li><b>2. Package</b>One PSADT 4.x package that picks the right MSU for the device. It closes blocking apps only if it must, installs silently and leaves the restart to the approved restart policy.</li>
+<li><b>3. Test locally</b>Install, restart, check detection, roll back and install again on a lab VM for each OS.</li>
+<li><b>4. Rings, condensed</b>Intune test group, internal IT test group (Required), small pilot, Go/No-Go, then the existing phased groups.</li>
+<li><b>5. Restart</b>3010 is set to Hard reboot and the Intune grace period controls the timing: short if ASAP is approved, longer (+4 hours, or as approved) if not.</li>
+<li><b>6. Legacy</b>The same PSADT source and detection script become a ConfigMgr application, deployed to collections that mirror the Intune rings.</li>
+</ol>
+<figure>
+<svg viewBox="0 0 960 340" role="img" aria-label="End-to-end flow: zero-day declared, source MSUs, build package, local test, then Ring 1 Intune test, Ring 2 internal IT, Ring 3 pilot, a go/no-go decision, and Ring 4 phased groups. Any failed check returns to the package build.">
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="a1o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff4f00"/></marker></defs>
+<g fill="none" stroke="currentColor" stroke-width="1.5">
+<rect x="20" y="40" width="170" height="60" rx="8"/>
+<rect x="260" y="40" width="170" height="60" rx="8"/>
+<rect x="500" y="40" width="170" height="60" rx="8" stroke="#ff4f00" stroke-width="2.5"/>
+<rect x="740" y="40" width="200" height="60" rx="8"/>
+<rect x="20" y="190" width="150" height="60" rx="8"/>
+<rect x="210" y="190" width="150" height="60" rx="8"/>
+<rect x="400" y="190" width="150" height="60" rx="8"/>
+<path d="M640 180L715 220L640 260L565 220Z"/>
+<rect x="760" y="190" width="180" height="60" rx="8"/>
+<line x1="190" y1="70" x2="258" y2="70" marker-end="url(#a1)"/>
+<line x1="430" y1="70" x2="498" y2="70" marker-end="url(#a1)"/>
+<line x1="670" y1="70" x2="738" y2="70" marker-end="url(#a1)"/>
+<polyline points="840,100 840,145 95,145 95,188" marker-end="url(#a1)"/>
+<line x1="170" y1="220" x2="208" y2="220" marker-end="url(#a1)"/>
+<line x1="360" y1="220" x2="398" y2="220" marker-end="url(#a1)"/>
+<line x1="550" y1="220" x2="563" y2="220" marker-end="url(#a1)"/>
+<line x1="715" y1="220" x2="758" y2="220" marker-end="url(#a1)"/>
+</g>
+<g fill="none" stroke="#ff4f00" stroke-width="1.5" stroke-dasharray="5 4">
+<polyline points="840,40 840,20 585,20 585,38" marker-end="url(#a1o)"/>
+<line x1="95" y1="250" x2="95" y2="288" marker-end="url(#a1o)"/>
+<line x1="285" y1="250" x2="285" y2="288" marker-end="url(#a1o)"/>
+<line x1="475" y1="250" x2="475" y2="288" marker-end="url(#a1o)"/>
+<line x1="640" y1="260" x2="640" y2="288" marker-end="url(#a1o)"/>
+</g>
+<rect x="20" y="290" width="700" height="34" rx="6" fill="#ff4f00" fill-opacity="0.12" stroke="#ff4f00"/>
+<g fill="currentColor" font-size="13" text-anchor="middle" font-family="Segoe UI,system-ui,sans-serif">
+<text x="105" y="66" font-weight="600">Zero-day declared</text><text x="105" y="84">CVE + KB list</text>
+<text x="345" y="66" font-weight="600">1. Source MSUs</text><text x="345" y="84">source matrix</text>
+<text x="585" y="66" font-weight="600">2. Package (PSADT)</text><text x="585" y="84">silent, no auto-restart</text>
+<text x="840" y="66" font-weight="600">3. Local test</text><text x="840" y="84">install, restart, rollback</text>
+<text x="95" y="216" font-weight="600">Ring 1</text><text x="95" y="234">Intune test group</text>
+<text x="285" y="216" font-weight="600">Ring 2</text><text x="285" y="234">Internal IT, Required</text>
+<text x="475" y="216" font-weight="600">Ring 3</text><text x="475" y="234">Small pilot</text>
+<text x="640" y="225" font-weight="600">Go / No-Go</text>
+<text x="850" y="216" font-weight="600">Ring 4</text><text x="850" y="234">Phased groups 10/30/60</text>
+<text x="737" y="212" font-size="12">Go</text>
+<text x="712" y="16" font-size="12" fill="#ff4f00">fails</text>
+<text x="370" y="312">Failed exit check or No-Go: back to 2. Package, then re-test from 3</text>
+</g>
+</svg>
+<figcaption>Solid arrows are the normal path; dashed orange arrows are failures. The same package also goes to ConfigMgr collections (section 6).</figcaption>
+</figure>
+</div></section>
+
+<section id="rings-timeline"><div class="wrap">
+<h2>Condensed ring timeline: same groups, same gates, target times TBD</h2>
+<p class="sub">T0 is when security declares the zero-day and Microsoft has published the update. Target times are TBD: they will be set once there is data from real zero-day runs, and agreed with the change approver.</p>
+<table class="stack">
+<thead><tr><th>Stage</th><th>Audience</th><th>Intune assignment</th><th>Exit check</th><th>Target time</th></tr></thead>
+<tbody>
+<tr><td>1. Source + 2. Package</td><td>Packager</td><td>None</td><td>MSUs verified, package reviewed</td><td>TBD</td></tr>
+<tr><td>3. Local test</td><td>Lab VM per OS</td><td>None</td><td>Install, restart, detection, rollback all pass</td><td>TBD</td></tr>
+<tr><td>Ring 1: Intune test</td><td>Packager test devices</td><td>Required</td><td>Intune shows Installed on every test device; detection correct after restart</td><td>TBD</td></tr>
+<tr><td>Ring 2: Internal IT test</td><td>IT staff devices</td><td>Required, deadline ASAP</td><td>Installed rate and no blocking issues after one working session</td><td>TBD</td></tr>
+<tr><td>Ring 3: Small pilot</td><td>Existing pilot group</td><td>Required, deadline ASAP</td><td>Go/No-Go criteria (section 4)</td><td>TBD</td></tr>
+<tr><td>Ring 4: Broad</td><td>Existing phased groups (10 / 30 / 60)</td><td>Required, one group at a time</td><td>Install rate tracked to closure</td><td>TBD</td></tr>
+</tbody></table>
+<p>The phased groups come from the PhasedRollout tool. In the zero-day process the waves run closer together than in a normal release; the spacing is TBD. Watch each wave's install status before releasing the next.</p>
+</div></section>
+
+<section id="source"><div class="wrap">
+<h2>1. Source the right MSUs</h2>
+<p class="sub"><b>Entry:</b> a CVE ID and the KB articles Microsoft lists for it. <b>Exit:</b> every row of the matrix has an MSU on the filer with a recorded hash, or a written reason why it has none (unsupported OS, not affected).</p>
+<p>The <b>patch target</b> is what the fix applies to: the OS itself, or a component that Microsoft updates separately from the OS (for example .NET Framework).</p>
+<ol>
+<li><b>Read the CVE's Security Updates table</b> on the MSRC Security Update Guide. Every row gives a product (the OS version and, where it applies, the patch target and its version), the KB number and whether a restart is required. Keep this table: it is the source for everything below.</li>
+<li><b>Build the source matrix.</b> List every OS version and patch target version in the environment that the CVE affects, one row per combination:
+<ul>
+<li>Intune: device OS versions from the Intune devices list or the Graph <code>managedDevices</code> <code>osVersion</code> property.</li>
+<li>ConfigMgr: a query or collection on OS version for legacy devices.</li>
+<li>Patch target version: from device inventory, or the version check the vendor documents for that component.</li>
+</ul></li>
+<li><b>Map each row of the matrix to one MSU.</b> Microsoft can ship a separate MSU for each OS version, and sometimes a separate MSU for each patch target version on the same OS. A row needs both the OS version and the patch target version, not just the OS.</li>
+<li><b>Download</b> each MSU from the Microsoft Update Catalog (<code>catalog.update.microsoft.com</code>) by its KB number. Check the title for the OS version and architecture (x64, ARM64) before you download it.</li>
+<li><b>Verify</b> each file: <code>Get-AuthenticodeSignature</code> must return <code>Valid</code> with a Microsoft signer. Record the SHA-256 (<code>Get-FileHash</code>) on the ticket and copy the files to the filer path for the package.</li>
+<li><b>Read each KB article's Restart requirement, Known issues and File information sections.</b> You need the restart answer for section 5, the known issues for the service desk, and one patched file and its version for detection.</li>
+</ol>
+<div class="note"><b>Component update or OS cumulative update?</b> Some zero-days are fixed only in the OS cumulative update (LCU), not in a separate MSU for the patch target. An LCU can be packaged the same way, but it is large and its install is slow. For Intune-managed devices, also ask whether the Windows Update for Business <i>expedite quality update</i> policy gets the fix out faster than a package. Decide this at step 1 and record the choice on the ticket.</div>
+</div></section>
+
+<section id="package"><div class="wrap">
+<h2>2. Build the package (PSADT 4.x)</h2>
+<p class="sub"><b>Entry:</b> step 1 complete; workspace staged on a clean packaging VM (Play 2 of the packager playbook). <b>Exit:</b> the packaging lead has reviewed the package (a second-packager review, compressed to the same day), and the <code>.intunewin</code> and the ConfigMgr source folder are on the filer.</p>
+<div class="two">
+<div>
+<h3>Layout</h3>
+<pre>ZeroDay-&lt;CVE-ID&gt;-&lt;yyyyMMdd&gt;/
+  Invoke-AppDeployToolkit.ps1       install, uninstall, repair
+  Invoke-AppDeployToolkit.exe
+  PSAppDeployToolkit/               current template, do not edit
+  Files/
+    Win11-24H2-x64-&lt;target-version&gt;/ one folder per matrix row
+      windows11.0-kb&lt;number&gt;-x64_&lt;hash&gt;.msu
+    Win10-22H2-x64-&lt;target-version&gt;/
+    Server2019-x64-&lt;target-version&gt;/
+  SupportFiles/
+    PatchMap.psd1                   OS build + patch target version
+                                    -&gt; folder, KB, fixed file version
+docs/
+  Detect-&lt;CVE-ID&gt;.ps1               Intune and ConfigMgr detection
+  Requirement-&lt;CVE-ID&gt;.ps1          Intune requirement rule
+  README.md                         matrix, hashes, KB links, results</pre>
+</div>
+<div>
+<h3>Why one package</h3>
+<p>One package holds every MSU, in one folder per matrix row. The install script reads the device's OS build and patch target version and installs only from the matching folder. That gives one Intune app and one ConfigMgr application for the whole environment, instead of one per OS.</p>
+<p><code>PatchMap.psd1</code> is the only place the matrix lives. The install, detection and requirement scripts all read it, so a corrected KB is changed in one place.</p>
+</div>
+</div>
+<figure>
+<svg viewBox="0 0 960 250" role="img" aria-label="Install logic: read device build and patch target version; if no row in the patch map, exit as not applicable; if the fixed file version is already present, exit 0; if blocking processes run, close listed apps or stop IIS services; install the MSU with wusa quiet and norestart and return its exit code.">
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g fill="none" stroke="currentColor" stroke-width="1.5">
+<rect x="10" y="30" width="160" height="64" rx="8"/>
+<path d="M285 22L365 62L285 102L205 62Z"/>
+<path d="M480 22L560 62L480 102L400 62Z"/>
+<path d="M675 22L755 62L675 102L595 62Z"/>
+<rect x="790" y="30" width="160" height="64" rx="8" stroke="#ff4f00" stroke-width="2.5"/>
+<line x1="170" y1="62" x2="203" y2="62" marker-end="url(#a2)"/>
+<line x1="365" y1="62" x2="398" y2="62" marker-end="url(#a2)"/>
+<line x1="560" y1="62" x2="593" y2="62" marker-end="url(#a2)"/>
+<line x1="755" y1="62" x2="788" y2="62" marker-end="url(#a2)"/>
+<line x1="285" y1="102" x2="285" y2="148" marker-end="url(#a2)"/>
+<line x1="480" y1="102" x2="480" y2="148" marker-end="url(#a2)"/>
+<line x1="675" y1="102" x2="675" y2="148" marker-end="url(#a2)"/>
+<polyline points="755,190 870,190 870,96" marker-end="url(#a2)"/>
+<rect x="215" y="150" width="140" height="70" rx="8" stroke-dasharray="4 3"/>
+<rect x="410" y="150" width="140" height="70" rx="8" stroke-dasharray="4 3"/>
+<rect x="595" y="150" width="160" height="80" rx="8"/>
+</g>
+<g fill="currentColor" font-size="13" text-anchor="middle" font-family="Segoe UI,system-ui,sans-serif">
+<text x="90" y="58" font-weight="600">Read device</text><text x="90" y="76">build, arch, target</text>
+<text x="285" y="58" font-weight="600">Row in</text><text x="285" y="74" font-weight="600">PatchMap?</text>
+<text x="480" y="58" font-weight="600">Fixed version</text><text x="480" y="74" font-weight="600">present?</text>
+<text x="675" y="58" font-weight="600">Blocking</text><text x="675" y="74" font-weight="600">processes?</text>
+<text x="870" y="56" font-weight="600">Install MSU</text><text x="870" y="74">wusa /quiet /norestart</text>
+<text x="381" y="54" font-size="12">yes</text><text x="576" y="54" font-size="12">no</text><text x="772" y="54" font-size="12">no</text>
+<text x="297" y="130" font-size="12" text-anchor="start">no</text><text x="492" y="130" font-size="12" text-anchor="start">yes</text><text x="687" y="130" font-size="12" text-anchor="start">yes</text>
+<text x="285" y="178">Not applicable</text><text x="285" y="196">log, exit 0</text>
+<text x="480" y="178">Already patched</text><text x="480" y="196">log, exit 0</text>
+<text x="675" y="176">Close listed apps</text><text x="675" y="194">server: stop</text><text x="675" y="212">W3SVC and WAS</text>
+</g>
+</svg>
+<figcaption>The package installs only the MSU for the device's row and returns the code wusa gives, so the deployment can act on it.</figcaption>
+</figure>
+<h3>What the package must do</h3>
+<ul>
+<li><b>Install silently.</b> The Intune and ConfigMgr command line is <code>Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Silent</code>. In Silent mode the user sees no prompts.</li>
+<li><b>Install only the matching MSU.</b> PSADT's <code>Install-ADTMSUpdates</code> installs every MSU it finds under the folder it is given, so point it at the matching row folder, never at <code>Files</code> itself. It skips a KB that <code>Test-ADTMSUpdates</code> reports as already installed.</li>
+<li><b>Close app dependencies only when the KB or the lab test shows they block the install.</b> Use the template's close-apps step with an explicit process list. On a server running IIS, stop <code>W3SVC</code> and <code>WAS</code> before the install and start them again after it. Do not try to close every process that uses the patch target on a workstation: files in use are replaced at the next restart, and wusa returns 3010.</li>
+<li><b>Do not restart by default.</b> The package passes <code>/norestart</code> to wusa. The restart is controlled in one place, chosen in section 5: normally the Intune grace period (or ConfigMgr restart settings), or PSADT's restart prompt in the package. Never both.</li>
+<li><b>Return the real code.</b> Exit 3010 when the MSU asks for a restart, so Intune and ConfigMgr can apply the restart policy. Confirm this in the local test: the restart behaviour depends on it.</li>
+<li><b>Log</b> to the PSADT default location, <code>C:\Windows\Logs\Software</code>, as the packager playbook requires. Also keep the CBS log path in the README for support.</li>
+<li><b>Uninstall (rollback):</b> <code>wusa.exe /uninstall /kb:&lt;number&gt; /quiet /norestart</code> for the device's row. Some updates cannot be removed. If the lab test shows this one cannot, write that on the ticket before Ring 1, because the rollback plan changes to "fix forward".</li>
+</ul>
+<table class="stack">
+<thead><tr><th>wusa exit code</th><th>Meaning</th><th>Package does</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>Installed</td><td>Exit 0</td></tr>
+<tr><td>3010</td><td>Installed, restart needed</td><td>Exit 3010; the deployment handles the restart</td></tr>
+<tr><td>0x240006 (2359302)</td><td>Already installed</td><td>Exit 0</td></tr>
+<tr><td>0x80240017</td><td>Not applicable to this device</td><td>Log and fail: the map row is wrong</td></tr>
+<tr><td>Anything else</td><td>Failed</td><td>Log and return the code</td></tr>
+</tbody></table>
+<h3>Detection</h3>
+<p>Detect the <b>fix</b>, not the KB. A later cumulative update supersedes this one and the KB number disappears, but the patched file stays at the fixed version or higher.</p>
+<ul>
+<li>Primary: the file version of one file from the KB's File information list (for the .NET example, <code>System.Web.dll</code> under <code>%WINDIR%\Microsoft.NET\Framework64\v4.0.30319</code>) is at least the fixed version for the device's row.</li>
+<li>Fallback: <code>Get-HotFix -Id KB&lt;number&gt;</code> when the KB has no usable file list.</li>
+<li>The script writes a line to STDOUT and exits 0 only when the device is patched. Intune and ConfigMgr both read that as installed, so one script serves both.</li>
+</ul>
+<h3>Requirement rule (Intune)</h3>
+<p>Add <code>Requirement-&lt;CVE-ID&gt;.ps1</code> as a requirement rule. Devices that are not in the map then show <b>Not applicable</b> instead of <b>Failed</b>, and the failure count in each ring stays honest.</p>
+</div></section>
+
+<section id="test"><div class="wrap">
+<h2>3. Local test</h2>
+<p class="sub"><b>Entry:</b> reviewed package; one lab VM (checkpoint taken) for each OS row in the matrix, or at least one per OS family when time is short. Run every test as SYSTEM, the way Intune and ConfigMgr run it. <b>Exit:</b> all tests pass on every OS row tested. A failure goes back to step 2.</p>
+<table class="stack">
+<thead><tr><th>Test</th><th>Pass when</th></tr></thead>
+<tbody>
+<tr><td>Install, silent</td><td>No UI; PSADT log shows the right row folder; exit 0 or 3010</td></tr>
+<tr><td>Detection before restart</td><td>Matches what the KB says: some fixes only show after the restart</td></tr>
+<tr><td>Restart</td><td>Device comes back; no rollback of the update at boot</td></tr>
+<tr><td>Detection after restart</td><td>Patched</td></tr>
+<tr><td>Functional check</td><td>An app that uses the patch target still starts (on a server, the sites or services it hosts)</td></tr>
+<tr><td>Rollback</td><td>Uninstall exits 0 or 3010; after restart, detection says not patched</td></tr>
+<tr><td>Re-install</td><td>Works after the rollback</td></tr>
+<tr><td>Already patched</td><td>A second install exits 0 without running wusa</td></tr>
+<tr><td>Wrong OS</td><td>On a device with no row, the requirement script returns not applicable</td></tr>
+</tbody></table>
+<p>Revert the checkpoint between tests. Attach the logs to the ticket.</p>
+</div></section>
+
+<section id="deploy"><div class="wrap">
+<h2>4. Deployment rings</h2>
+<h3>Intune app settings</h3>
+<table class="stack">
+<thead><tr><th>Setting</th><th>Value</th></tr></thead>
+<tbody>
+<tr><td>App type</td><td>Windows app (Win32), the <code>.intunewin</code> from step 2</td></tr>
+<tr><td>Install / uninstall command</td><td><code>Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Silent</code> / <code>... -DeploymentType Uninstall -DeployMode Silent</code></td></tr>
+<tr><td>Install behaviour</td><td>System</td></tr>
+<tr><td>Device restart behaviour</td><td>Determine behaviour based on return codes</td></tr>
+<tr><td>Return codes</td><td>0 Success, 1707 Success, 3010 <b>Hard reboot</b> (the assignment's grace period sets the timing; see section 5), 1641 Hard reboot, 1618 Retry</td></tr>
+<tr><td>Requirement rule</td><td><code>Requirement-&lt;CVE-ID&gt;.ps1</code></td></tr>
+<tr><td>Detection rule</td><td><code>Detect-&lt;CVE-ID&gt;.ps1</code></td></tr>
+<tr><td>Assignment</td><td>Required, availability and deadline <b>As soon as possible</b>, Delivery Optimization priority <b>foreground</b></td></tr>
+</tbody></table>
+<p>Intune checks for Win32 app changes about once an hour. To speed up a ring, use the bulk <b>Sync</b> device action on its devices after you assign it.</p>
+<div class="two">
+<div><h3>Ring gates</h3>
+<ul>
+<li><b>Ring 1, Intune test group:</b> the packager's test devices, Required. Exit: Installed on every device, detection correct before and after the restart, nothing unexpected in the logs.</li>
+<li><b>Ring 2, internal IT test group:</b> Required. Leave it for at least one working session so IT staff use their devices normally. Exit: no blocking issue reported, and the install rate is climbing with no repeated error code.</li>
+<li><b>Ring 3, small pilot:</b> the existing pilot group, Required. Give the service desk the user notice and the known issues first.</li>
+<li><b>Ring 4, broad:</b> assign the existing phased groups in order (10%, then 30%, then 60%), with the spacing agreed for this CVE (TBD). Before each wave, check the previous one's install status. Stop releasing waves if the failure pattern changes.</li>
+</ul></div>
+<div><h3>Go / No-Go</h3>
+<p>The packaging lead runs it with security and the change approver. Proposed criteria, to agree once and reuse:</p>
+<ul>
+<li>Install success in the pilot at or above the agreed threshold (proposed: 95% of devices that have checked in).</li>
+<li>No failure code that repeats on more than a handful of devices without an explanation.</li>
+<li>No business-impacting incident raised against the pilot.</li>
+<li>The restart policy for Ring 4 is approved (section 5).</li>
+<li>Record the decision, the numbers and the attendees on the change.</li>
+</ul></div>
+</div>
+</div></section>
+
+<section id="restart"><div class="wrap">
+<h2>5. Restart decision: 3010 is always Hard reboot; the approval only sets the grace period</h2>
+<p class="sub">The KB article's Restart requirement section says whether a restart is needed. If it says the update may need one, plan as though it always does. The device is not protected until it has restarted.</p>
+<p>To keep it simple, the restart is always enforced the same way: return code 3010 on the Intune app is set to <b>Hard reboot</b>, and the <b>restart grace period</b> on the assignment decides how long users have before the restart. Only the length of the grace period changes, depending on what the change approver agrees. For a zero-day, <b>ask for approval to restart as soon as possible</b> by default.</p>
+<figure>
+<svg viewBox="0 0 1000 300" role="img" aria-label="Restart decision: if the KB says no restart is needed, 3010 is not expected. If a restart is needed, ask for approval to restart as soon as possible. If approved, use a short grace period; if not, a longer grace period of four hours or as approved. Both use Intune return code 3010 as hard reboot with a countdown and one snooze, and a device is done when patched and restarted.">
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="a3o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff4f00"/></marker></defs>
+<g fill="none" stroke="currentColor" stroke-width="1.5">
+<path d="M95 60L180 115L95 170L10 115Z"/>
+<rect x="15" y="225" width="160" height="56" rx="8"/>
+<rect x="228" y="90" width="157" height="50" rx="8"/>
+<path d="M500 70L570 115L500 160L430 115Z"/>
+<rect x="620" y="170" width="170" height="56" rx="8"/>
+<rect x="830" y="60" width="160" height="110" rx="8"/>
+<rect x="830" y="230" width="160" height="44" rx="8"/>
+<line x1="95" y1="170" x2="95" y2="223" marker-end="url(#a3)"/>
+<polyline points="500,160 500,198 618,198" marker-end="url(#a3)"/>
+<polyline points="790,198 810,198 810,145 828,145" marker-end="url(#a3)"/>
+<line x1="910" y1="170" x2="910" y2="228" marker-end="url(#a3)"/>
+</g>
+<g fill="none" stroke="#ff4f00" stroke-width="2.5">
+<line x1="180" y1="115" x2="223" y2="115" marker-end="url(#a3o)"/>
+<line x1="385" y1="115" x2="428" y2="115" marker-end="url(#a3o)"/>
+<polyline points="500,70 500,48 618,48" marker-end="url(#a3o)"/>
+<rect x="620" y="20" width="170" height="56" rx="8"/>
+<polyline points="790,48 810,48 810,85 828,85" marker-end="url(#a3o)"/>
+</g>
+<g fill="currentColor" font-size="13" text-anchor="middle" font-family="Segoe UI,system-ui,sans-serif">
+<text x="95" y="111" font-weight="600">KB: restart</text><text x="95" y="127" font-weight="600">required?</text>
+<text x="95" y="249" font-weight="600">No restart needed</text><text x="95" y="267">3010 not expected</text>
+<text x="305" y="111" font-weight="600">Ask for approval</text><text x="305" y="127">restart ASAP</text>
+<text x="500" y="120" font-weight="600">Approved?</text>
+<text x="705" y="44" font-weight="600">Short grace period</text><text x="705" y="62">e.g. 60 minutes</text>
+<text x="705" y="194" font-weight="600">Longer grace period</text><text x="705" y="212">+4 h, or +x h as approved</text>
+<text x="910" y="88" font-weight="600">Intune: 3010 =</text><text x="910" y="106" font-weight="600">Hard reboot</text><text x="910" y="126">countdown dialog,</text><text x="910" y="144">one snooze</text>
+<text x="910" y="257">patched AND restarted</text>
+<text x="202" y="100" font-size="11">yes / may</text>
+<text x="85" y="200" font-size="12" text-anchor="end">no</text>
+<text x="560" y="42" font-size="12">yes</text>
+<text x="560" y="192" font-size="12">no</text>
+</g>
+</svg>
+<figcaption>The orange path is the default request for a zero-day. Whichever path is taken, a device counts as done only when it is patched and has restarted.</figcaption>
+</figure>
+<table class="stack">
+<thead><tr><th>Setting</th><th>ASAP approved</th><th>ASAP not approved</th></tr></thead>
+<tbody>
+<tr><td>Return code 3010 (on the app)</td><td>Hard reboot</td><td>Hard reboot</td></tr>
+<tr><td>Restart grace period (on the assignment)</td><td>Short, for example 60 minutes</td><td>Longer: +4 hours, or +x hours as approved</td></tr>
+<tr><td>Countdown dialog before the restart</td><td>On, for example 15 minutes</td><td>On, for example 15 minutes</td></tr>
+<tr><td>Snooze</td><td>At most one</td><td>At most one</td></tr>
+<tr><td>ConfigMgr</td><td>Allow the restart outside maintenance windows</td><td>Restart in the next maintenance window</td></tr>
+</tbody></table>
+<h3>Things to know</h3>
+<ul>
+<li><b>Return codes belong to the app; grace periods belong to the assignment.</b> Set 3010 to Hard reboot once, before Ring 1. Each ring's assignment can then have its own grace period.</li>
+<li><b>The grace period starts when the install finishes on each device, not at a set time.</b> A device that installs at 10:00 with a 4-hour grace period restarts at about 14:00. If the restart has to happen at a specific time (for example, after business hours), there are two options. Set the assignment's installation deadline so the installs finish late in the day. Or keep 3010 as Soft reboot and use an Intune Remediation scheduled to run <b>Once</b> at that date and time to restart the devices still pending.</li>
+<li><b>PSADT can control the restart instead</b> (its restart prompt and countdown in the package). Use either PSADT or the Intune grace period for a deployment, never both, and record which on the change.</li>
+</ul>
+<p><b>Exit:</b> the change record shows the grace period used and who approved it. The ring report counts a device as done only when it is <b>patched and restarted</b>.</p>
+</div></section>
+
+<section id="configmgr"><div class="wrap">
+<h2>6. ConfigMgr for legacy devices</h2>
+<p class="sub">The ConfigMgr application is built from the same PSADT source folder, so it is not a second package to test from scratch.</p>
+<figure>
+<svg viewBox="0 0 960 200" role="img" aria-label="One PSADT source folder on the filer becomes an .intunewin for an Intune Win32 app assigned to Entra groups as rings, and a ConfigMgr script-installer application deployed to collections as rings. Both use the same detection script.">
+<defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g fill="none" stroke="currentColor" stroke-width="1.5">
+<rect x="10" y="65" width="200" height="70" rx="8" stroke="#ff4f00" stroke-width="2.5"/>
+<rect x="290" y="15" width="170" height="60" rx="8"/>
+<rect x="540" y="15" width="190" height="60" rx="8"/>
+<rect x="790" y="15" width="160" height="60" rx="8"/>
+<rect x="290" y="125" width="170" height="60" rx="8"/>
+<rect x="540" y="125" width="190" height="60" rx="8"/>
+<rect x="790" y="125" width="160" height="60" rx="8"/>
+<polyline points="210,90 250,90 250,45 288,45" marker-end="url(#a4)"/>
+<polyline points="210,110 250,110 250,155 288,155" marker-end="url(#a4)"/>
+<line x1="460" y1="45" x2="538" y2="45" marker-end="url(#a4)"/>
+<line x1="730" y1="45" x2="788" y2="45" marker-end="url(#a4)"/>
+<line x1="460" y1="155" x2="538" y2="155" marker-end="url(#a4)"/>
+<line x1="730" y1="155" x2="788" y2="155" marker-end="url(#a4)"/>
+</g>
+<g fill="currentColor" font-size="13" text-anchor="middle" font-family="Segoe UI,system-ui,sans-serif">
+<text x="110" y="96" font-weight="600">PSADT source folder</text><text x="110" y="114">on the filer</text>
+<text x="375" y="41" font-weight="600">.intunewin</text><text x="375" y="59">IntuneWinAppUtil</text>
+<text x="635" y="41" font-weight="600">Intune Win32 app</text><text x="635" y="59">same detection script</text>
+<text x="870" y="41" font-weight="600">Rings</text><text x="870" y="59">Entra groups</text>
+<text x="375" y="151" font-weight="600">Content location</text><text x="375" y="169">same folder</text>
+<text x="635" y="151" font-weight="600">ConfigMgr application</text><text x="635" y="169">script installer</text>
+<text x="870" y="151" font-weight="600">Rings</text><text x="870" y="169">collections</text>
+</g>
+</svg>
+<figcaption>Nothing is rebuilt for ConfigMgr: the same folder is the content source, with the same command lines and the same detection script.</figcaption>
+</figure>
+<table class="stack">
+<thead><tr><th>ConfigMgr setting</th><th>Value</th></tr></thead>
+<tbody>
+<tr><td>Deployment type</td><td>Script installer; content location is the PSADT source folder</td></tr>
+<tr><td>Install / uninstall</td><td>The same command lines as Intune</td></tr>
+<tr><td>Detection</td><td>Script, the same <code>Detect-&lt;CVE-ID&gt;.ps1</code> (STDOUT output plus exit 0 means installed)</td></tr>
+<tr><td>Return codes</td><td>3010 soft reboot (the default list already has it)</td></tr>
+<tr><td>Install behaviour</td><td>Install for system, whether or not a user is logged on</td></tr>
+<tr><td>Deployment</td><td>Required, deadline as soon as possible; restart setting from section 5</td></tr>
+<tr><td>Rings</td><td>Collections that mirror the Intune rings: test, IT, pilot, then phased waves</td></tr>
+</tbody></table>
+<p>Run one legacy test device through step 3 before Ring 1 on the ConfigMgr side. ConfigMgr rings follow the same gates and the same Go/No-Go.</p>
+<p>If the MSU is already in the WSUS catalogue that ConfigMgr syncs, a software update deployment can be faster than an application. Use it if it is, and keep the same rings.</p>
+</div></section>
+
+<section id="example"><div class="wrap">
+<h2>Worked example: .NET Framework, December 2026</h2>
+<p class="sub">This is the update the team packaged most recently. It shows where the time goes.</p>
+<div class="two">
+<div><h3>CVE-2026-142748 ("NemesIIS")</h3>
+<p>ASP.NET code injection in .NET Framework 3.5 and 4.6.2 to 4.8.1, CVSS 9.8, fixed on Patch Tuesday, 8 December 2026. ASP.NET Core and .NET 5+ are not affected. Windows Server 2016 to 2025 and a range of Windows 10 and 11 releases are affected. A restart is needed when framework files are in use.</p></div>
+<div><h3>CVE-2026-105519</h3>
+<p>IIS flaw, CVSS 8.1, exploited before the fix, added to CISA KEV, fixed out-of-band on 10 December 2026. This one ships in the OS update (KB5143579 for Windows 11 24H2, 25H2 and 26H2), not in a .NET MSU. Both updates are needed: the out-of-band update does not replace the .NET Framework update.</p></div>
+</div>
+<h3>How the process applies</h3>
+<ol>
+<li><b>Source.</b> From the MSRC table for CVE-2026-142748, build the source matrix (the patch target is .NET Framework): Windows 11 24H2/25H2 (.NET 4.8.1), Windows 10 22H2 (4.8 or 4.8.1, two different MSUs), and each Server version in the environment. Fill in the KB number and the fixed <code>System.Web.dll</code> version for each row from its KB page. Check which .NET Framework version a sample of Windows 10 devices has, because the right Windows 10 MSU depends on it.</li>
+<li><b>Decide the OS update route.</b> For CVE-2026-105519, decide whether KB5143579 goes out through Windows Update for Business (expedite) or as a package. Record the choice on the ticket.</li>
+<li><b>Package.</b> One PSADT package, one row folder per MSU. Close no processes on workstations. On IIS servers, stop and start <code>W3SVC</code> and <code>WAS</code> around the install.</li>
+<li><b>Rings.</b> Servers running IIS with classic ASP.NET carry the risk, so security may ask that they go first. Use the ConfigMgr or server-patching rings for those, with the same package. Workstations follow the Intune rings.</li>
+<li><b>Restart.</b> The KB says a restart is needed if files are in use, and CVE-2026-105519 is exploited, so ask for ASAP approval. If it is refused, install during the day with the longer grace period that was approved.</li>
+<li><b>Beyond patching (servers):</b> security should check for exposed ASP.NET machine keys on IIS servers. Rotating the keys does not remove a compromise that has already happened. This is a security task, not a packaging task, but the ticket should show it was handed over.</li>
+</ol>
+</div></section>
+
+<section id="roles"><div class="wrap">
+<h2>Roles and records</h2>
+<table class="stack">
+<thead><tr><th>Role</th><th>Does</th></tr></thead>
+<tbody>
+<tr><td>Security / vulnerability management</td><td>Declares the zero-day, gives the CVE and severity, and says whether it is exploited (for example, listed in CISA KEV). Signs the Go/No-Go.</td></tr>
+<tr><td>Packager</td><td>Sources the MSUs, builds and tests the package, and moves it through the rings.</td></tr>
+<tr><td>Packaging lead</td><td>Reviews the package before Ring 1 and runs the Go/No-Go call.</td></tr>
+<tr><td>Change approver (emergency CAB)</td><td>Approves the emergency change and the restart grace period (ASAP or longer).</td></tr>
+<tr><td>Service desk</td><td>Gets the user notice and the known-issue notes before the pilot ring starts.</td></tr>
+</tbody></table>
+<p><b>On the ticket and the change:</b> CVE and KB list, the source matrix with hashes, step 3 results and logs, each ring's install numbers when it closed, the Go/No-Go decision, the restart path and approver, and the final count of devices patched and restarted.</p>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+<p>HTML version of <code>governance/zero-day-patch-process.md</code>; diagrams also in <code>governance/diagrams/zero-day-patch-process.drawio</code>.</p>
+<p>Sources: <a href="https://msrc.microsoft.com/update-guide">Microsoft Security Update Guide</a> for each CVE's KB table; <a href="https://catalog.update.microsoft.com">Microsoft Update Catalog</a>; PSAppDeployToolkit 4 reference for <code>Install-ADTMSUpdates</code> and <code>Test-ADTMSUpdates</code>. Example CVE details: <a href="https://thehackernews.com/2026/12/critical-microsoft-aspnet-flaw-enables.html">The Hacker News</a> (CVE-2026-142748) and <a href="https://www.heise.de/en/news/Admin-overtime-Another-IIS-flaw-gets-an-unscheduled-Windows-update-11557147.html">heise</a> (CVE-2026-105519, KB5143579).</p>
+</div></footer>
+<script>
+for (const t of document.querySelectorAll('table.stack')) {
+  const h = Array.from(t.rows[0].cells, c => c.textContent);
+  for (const r of Array.from(t.rows).slice(1)) Array.from(r.cells).forEach((c, i) => { c.dataset.l = h[i] || ''; });
+}
+</script>
+</body>
+</html>
