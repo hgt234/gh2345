@@ -3,6 +3,19 @@
 **Audience:** EUC packagers, the packaging lead, and the approvers who sign off rings and restarts.
 **Scope:** the packaging and deployment of an emergency Microsoft update (MSU) when a CVE has to be patched faster than the monthly cycle. Intune is the main delivery platform. Configuration Manager (ConfigMgr/SCCM) delivers the same package to legacy devices that Intune does not manage.
 
+## Adopting this process
+
+This is a **living document**. The team is new to patching this way, so the process is brought in in phases and tuned after every zero-day. Every TBD, "proposed" and "for example" value in it is a starting point, expected to change once there is real data.
+
+| Phase | What the team does | Move on when |
+| --- | --- | --- |
+| 1. Practice run | Take a recent, non-urgent MSU (for example, last month's .NET Framework update) through Stages 1 to 4 in the lab and Rings 1 and 2 only. Practise the source matrix, the build lookup, the exit-code table and the Intune return codes. | At least two packagers have each built and tested one package end to end. |
+| 2. First live zero-day | Run the full process, with the packaging lead checking each stage before the next starts. Use generous timing and, unless ASAP is approved, the longer restart grace period. | The zero-day is closed and a review has been held. |
+| 3. Tune after each zero-day | Hold a short review: where the time went, what failed, and which defaults need to change (target times, wave spacing, grace periods, the Go/No-Go threshold, Delivery Optimization priority). Update this document. | The timeline table can be filled in with real numbers. |
+| 4. Standard practice | Use the process as the default for every zero-day. Automate parts of it (for example, MSU support in the shared PSADT template, or ring reporting) only once the manual steps are stable. | Ongoing. |
+
+Changes to this document go through the repo: update the Markdown first, then the HTML version and the draw.io diagrams.
+
 ## The short version
 
 1. **Source:** match every OS and patch target combination in the environment to its MSU, download each one from the Microsoft Update Catalog, and check its signature and hash.
@@ -108,7 +121,7 @@ docs/
 flowchart TD
   A[Start: Install] --> B[Read CurrentBuild<br/>from the registry]
   B --> C{Build in the<br/>lookup?}
-  C -- no --> X[Log 'no MSU for this build'<br/>exit 0]
+  C -- no --> X[Log 'no MSU for this build'<br/>exit 69001, nothing changed]
   C -- yes --> E{Blocking processes<br/>running?}
   E -- yes --> F[Close listed processes<br/>or stop services]
   E -- no --> G
@@ -134,7 +147,7 @@ $os = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\Current
 $msuName = $msuByBuild[[string]$os.CurrentBuild]
 if (-not $msuName) {
     Write-ADTLogEntry -Message "No MSU for build $($os.CurrentBuild) ($($os.DisplayVersion)). Nothing to install." -Severity 2
-    return
+    Close-ADTSession -ExitCode 69001   # custom code: no MSU for this build, nothing changed
 }
 
 Write-ADTLogEntry -Message "Build $($os.CurrentBuild) ($($os.DisplayVersion)): installing $msuName."
@@ -149,7 +162,7 @@ Notes on the example:
 - **Why not `Install-ADTMSUpdates`.** It takes a folder rather than one file, ignores every wusa exit code (so it never returns 3010), and PSADT 4.1.8 marks it as deprecated, to be removed in 4.2.0.
 - **Server 2025 and Windows 11 24H2 share build 26100.** If you have both and they need different MSUs, add the `InstallationType` value (`Client` or `Server`) from the same registry key to the lookup.
 - **ARM64.** The example assumes x64 only. If you have ARM64 devices, their MSUs differ: add the architecture to the lookup.
-- **Devices with no line in the lookup** log a warning and exit 0, and detection then reports them as not installed. To keep them out of the ring numbers, use an Intune assignment filter on OS version so they are never targeted.
+- **Devices with no line in the lookup** log a warning and exit with the custom code **69001**, without running wusa. PSADT reserves 60000 to 68999 for its own exit codes and recommends 69000 to 69999 for custom codes in the deployment script. 69001 is deliberately left out of the Intune return codes (Stage 4), so Intune records a failed install with that code and never restarts the device. That keeps the deployment safe: only a device that really installed the MSU can be restarted, and the 69001 failures show which OS builds are missing from the lookup. An Intune assignment filter on OS version can still keep those devices out of the rings altogether.
 
 What the package must do:
 
@@ -191,7 +204,7 @@ exit 1
 | Rollback | Uninstall exits 0 or 3010; after restart, detection says not patched |
 | Re-install | Works after the rollback |
 | Already patched | A second install exits 0 (wusa reports 2359302, already installed) |
-| Build not in the lookup | The package logs 'no MSU for this build' and exits 0 without running wusa |
+| Build not in the lookup | The package logs 'no MSU for this build' and exits 69001 without running wusa, with no dialog |
 
 Revert the checkpoint between tests. Attach the logs to the ticket.
 
@@ -211,7 +224,7 @@ Compare it with the wusa exit code that `Start-ADTProcess` writes to the PSADT l
 | Install, restart needed | Fresh install from the checkpoint | 3010 | 3010 | |
 | Install, no restart needed | Only if the KB says no restart | 0 | 0 | |
 | Already installed | Install again after the restart | 2359302 | 0 | |
-| Build not in the lookup | VM with an OS version that has no line | wusa not run | 0 | |
+| Build not in the lookup | VM with an OS version that has no line | wusa not run | 69001 | |
 | Wrong MSU | Point one lookup line at another OS's MSU, on a throwaway checkpoint | 0x80240017 (-2145124329) | A failure code, not 0 | |
 | Uninstall | Rollback test | 0 or 3010 | 0 or 3010 | |
 
@@ -232,7 +245,7 @@ Put the completed table on the ticket. If the package exits 0 where wusa returne
 | Return codes | Set from the validated exit codes (next section). Default for a zero-day: 0 Success, 1707 Success, 3010 **Hard reboot**, 1641 Hard reboot, 1618 Retry |
 | Assignment filter (optional) | OS version, so devices with no MSU in the lookup are not targeted |
 | Detection rule | `Detect-<CVE-ID>.ps1` |
-| Assignment | Required, availability and deadline **As soon as possible**, Delivery Optimization priority **foreground** |
+| Assignment | Required, availability and deadline **As soon as possible**; Delivery Optimization priority per ring (below) |
 
 ### Set the Intune return codes for the restart
 
@@ -240,12 +253,28 @@ Before Ring 1, edit the Intune app's return codes (the app's **Properties**, **P
 
 1. Every code the package returns on success (normally 0) is **Success**, unless item 3 applies.
 2. **3010 is Hard reboot** when the restart is enforced with the assignment's grace period (the Stage 5 default). Leave it as **Soft reboot** only if the restart is left to the user.
-3. **If Stage 3 showed the 3010 is lost** (the package exits 0 where wusa returned 3010), set **0 to Hard reboot** too. Every successful install then restarts with the assignment's grace period. Devices that are already patched are not affected: detection finds them, so Intune never runs the install. Devices with no MSU in the lookup would restart for nothing, so keep them out with the assignment filter.
+3. **If Stage 3 showed the 3010 is lost** (the package exits 0 where wusa returned 3010), set **0 to Hard reboot** too. Every successful install then restarts with the assignment's grace period. Devices that are already patched are not affected: detection finds them, so Intune never runs the install. Devices with no MSU in the lookup are not affected either: they exit 69001, not 0 (item 5).
 4. 1641 stays **Hard reboot**.
-5. Any other code seen in the test, such as a wusa failure code or a PSADT 600xx code, stays a **failure**. Do not map a failure to Success to make a ring look green.
-6. The timing of the restart is set per ring on the assignment: grace period, countdown dialog and snooze (Stage 5).
+5. **69001 (no MSU for this build) is not added** to the return codes. Intune treats it as a failure and never restarts the device for it. Review those devices: either their OS build is missing from the lookup, or they should not be in the ring.
+6. Any other code seen in the test, such as a wusa failure code or a PSADT 600xx code, stays a **failure**. Do not map a failure to Success to make a ring look green.
+7. The timing of the restart is set per ring on the assignment: grace period, countdown dialog and snooze (Stage 5).
 
 Return codes belong to the app, so they apply to every ring at once. Set them before Ring 1 and change them mid-rollout only if the restart decision changes; record any change on the change record. In ConfigMgr, set the same mapping on the deployment type's **Return Codes** tab.
+
+### Delivery Optimization priority
+
+Each Required assignment has a **Delivery Optimization priority**: content download in **background** (the default) or **foreground**. It only changes how fast the content downloads, not when Intune installs the app or when the device restarts.
+
+- **Background:** the download gives way to other network traffic. By default Delivery Optimization aims to use no more than 45% of the available bandwidth. Slower, but users do not notice it.
+- **Foreground:** the download is treated like one the user started. By default Delivery Optimization aims to use up to 90% of the available bandwidth, so it competes with the user's other traffic. Faster, but users on slow links can feel it.
+
+| Ring | Priority |
+| --- | --- |
+| Rings 1 to 3 | **Foreground.** Small groups, and the aim is speed. |
+| Ring 4, component MSU (for example .NET Framework, usually small) | **Foreground.** The package is small, so the impact on users is low. |
+| Ring 4, OS cumulative update (often over 1 GB) | **Background** for the large waves, unless peer sharing or a Connected Cache covers the busy sites. Every device in a wave pulls the content at once. |
+
+Any Delivery Optimization bandwidth limits already set by policy still apply, for foreground and background downloads separately. Check for Group Policy Delivery Optimization settings that conflict with Intune's: they have been reported to leave Win32 app downloads stuck at 0 bytes.
 
 Intune checks for Win32 app changes about once an hour. To speed up a ring, use the bulk **Sync** device action on its devices after you assign it.
 

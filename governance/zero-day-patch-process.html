@@ -55,10 +55,24 @@ a{color:var(--accText)}
 </div></header>
 
 <nav aria-label="Sections"><div class="wrap scroll">
-<a href="#flow">Flow</a><a href="#rings-timeline">Rings</a><a href="#source">1 Source</a><a href="#package">2 Package</a><a href="#test">3 Local test</a><a href="#deploy">4 Deployment</a><a href="#restart">5 Restart</a><a href="#configmgr">6 ConfigMgr</a><a href="#example">.NET example</a><a href="#roles">Roles and records</a>
+<a href="#adopt">Adopting</a><a href="#flow">Flow</a><a href="#rings-timeline">Rings</a><a href="#source">1 Source</a><a href="#package">2 Package</a><a href="#test">3 Local test</a><a href="#deploy">4 Deployment</a><a href="#restart">5 Restart</a><a href="#configmgr">6 ConfigMgr</a><a href="#example">.NET example</a><a href="#roles">Roles and records</a>
 </div></nav>
 
 <main>
+<section id="adopt"><div class="wrap">
+<h2>Adopting this process: a living document, brought in in phases</h2>
+<p class="sub">The team is new to patching this way, so the process is introduced in phases and tuned after every zero-day. Every TBD, "proposed" and "for example" value here is a starting point, expected to change once there is real data.</p>
+<table class="stack">
+<thead><tr><th>Phase</th><th>What the team does</th><th>Move on when</th></tr></thead>
+<tbody>
+<tr><td>1. Practice run</td><td>Take a recent, non-urgent MSU (for example, last month's .NET Framework update) through sections 1 to 4 in the lab and Rings 1 and 2 only. Practise the source matrix, the build lookup, the exit-code table and the Intune return codes.</td><td>At least two packagers have each built and tested one package end to end.</td></tr>
+<tr><td>2. First live zero-day</td><td>Run the full process, with the packaging lead checking each stage before the next starts. Use generous timing and, unless ASAP is approved, the longer restart grace period.</td><td>The zero-day is closed and a review has been held.</td></tr>
+<tr><td>3. Tune after each zero-day</td><td>Hold a short review: where the time went, what failed, and which defaults need to change (target times, wave spacing, grace periods, the Go/No-Go threshold, Delivery Optimization priority). Update this document.</td><td>The timeline table can be filled in with real numbers.</td></tr>
+<tr><td>4. Standard practice</td><td>Use the process as the default for every zero-day. Automate parts of it (for example, MSU support in the shared PSADT template, or ring reporting) only once the manual steps are stable.</td><td>Ongoing.</td></tr>
+</tbody></table>
+<p>Changes to this document go through the repo: update the Markdown first, then this HTML version and the draw.io diagrams.</p>
+</div></section>
+
 <section id="flow"><div class="wrap">
 <h2>The short version</h2>
 <ol class="steps">
@@ -204,7 +218,7 @@ docs/
 <text x="830" y="52" font-weight="600">wusa that MSU</text><text x="830" y="70">/quiet /norestart</text><text x="830" y="88">via Start-ADTProcess</text>
 <text x="444" y="54" font-size="12">yes</text><text x="674" y="54" font-size="12">no</text>
 <text x="342" y="130" font-size="12" text-anchor="start">no</text><text x="572" y="130" font-size="12" text-anchor="start">yes</text>
-<text x="330" y="178">No MSU for this build</text><text x="330" y="196">log, exit 0</text>
+<text x="330" y="178">No MSU for this build</text><text x="330" y="196">log, exit 69001</text>
 <text x="560" y="178">Close listed apps</text><text x="560" y="196">server: stop W3SVC, WAS</text>
 </g>
 </svg>
@@ -223,7 +237,7 @@ $os = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\Current
 $msuName = $msuByBuild[[string]$os.CurrentBuild]
 if (-not $msuName) {
     Write-ADTLogEntry -Message "No MSU for build $($os.CurrentBuild) ($($os.DisplayVersion)). Nothing to install." -Severity 2
-    return
+    Close-ADTSession -ExitCode 69001   # custom code: no MSU for this build, nothing changed
 }
 
 Write-ADTLogEntry -Message "Build $($os.CurrentBuild) ($($os.DisplayVersion)): installing $msuName."
@@ -243,7 +257,7 @@ Start-ADTProcess -FilePath "$([System.Environment]::SystemDirectory)\wusa.exe" `
 <li><b>Why not <code>Install-ADTMSUpdates</code>.</b> It takes a folder rather than one file, ignores every wusa exit code (so it never returns 3010), and PSADT 4.1.8 marks it as deprecated, to be removed in 4.2.0.</li>
 <li><b>Server 2025 and Windows 11 24H2 share build 26100.</b> If you have both and they need different MSUs, add the <code>InstallationType</code> value (<code>Client</code> or <code>Server</code>) from the same registry key to the lookup.</li>
 <li><b>ARM64.</b> The example assumes x64 only. If you have ARM64 devices, their MSUs differ: add the architecture to the lookup.</li>
-<li><b>Devices with no line in the lookup</b> log a warning and exit 0, and detection then reports them as not installed. To keep them out of the ring numbers, use an Intune assignment filter on OS version so they are never targeted.</li>
+<li><b>Devices with no line in the lookup</b> log a warning and exit with the custom code <b>69001</b>, without running wusa. PSADT reserves 60000 to 68999 for its own exit codes and recommends 69000 to 69999 for custom codes in the deployment script. 69001 is deliberately left out of the Intune return codes (section 4), so Intune records a failed install with that code and never restarts the device. That keeps the deployment safe: only a device that really installed the MSU can be restarted, and the 69001 failures show which OS builds are missing from the lookup. An Intune assignment filter on OS version can still keep those devices out of the rings altogether.</li>
 </ul>
 <h3>What the package must do</h3>
 <ul>
@@ -281,7 +295,7 @@ exit 1</pre>
 <tr><td>Rollback</td><td>Uninstall exits 0 or 3010; after restart, detection says not patched</td></tr>
 <tr><td>Re-install</td><td>Works after the rollback</td></tr>
 <tr><td>Already patched</td><td>A second install exits 0 (wusa reports 2359302, already installed)</td></tr>
-<tr><td>Build not in the lookup</td><td>The package logs 'no MSU for this build' and exits 0 without running wusa</td></tr>
+<tr><td>Build not in the lookup</td><td>The package logs 'no MSU for this build' and exits 69001 without running wusa, with no dialog</td></tr>
 </tbody></table>
 <p>Revert the checkpoint between tests. Attach the logs to the ticket.</p>
 <h3>Validate the exit codes</h3>
@@ -295,7 +309,7 @@ $run.ExitCode</pre>
 <tr><td>Install, restart needed</td><td>Fresh install from the checkpoint</td><td>3010</td><td>3010</td><td></td></tr>
 <tr><td>Install, no restart needed</td><td>Only if the KB says no restart</td><td>0</td><td>0</td><td></td></tr>
 <tr><td>Already installed</td><td>Install again after the restart</td><td>2359302</td><td>0</td><td></td></tr>
-<tr><td>Build not in the lookup</td><td>VM with an OS version that has no line</td><td>wusa not run</td><td>0</td><td></td></tr>
+<tr><td>Build not in the lookup</td><td>VM with an OS version that has no line</td><td>wusa not run</td><td>69001</td><td></td></tr>
 <tr><td>Wrong MSU</td><td>Point one lookup line at another OS's MSU, on a throwaway checkpoint</td><td>0x80240017 (-2145124329)</td><td>A failure code, not 0</td><td></td></tr>
 <tr><td>Uninstall</td><td>Rollback test</td><td>0 or 3010</td><td>0 or 3010</td><td></td></tr>
 </tbody></table>
@@ -315,19 +329,34 @@ $run.ExitCode</pre>
 <tr><td>Return codes</td><td>Set from the validated exit codes (below). Default for a zero-day: 0 Success, 1707 Success, 3010 <b>Hard reboot</b>, 1641 Hard reboot, 1618 Retry</td></tr>
 <tr><td>Assignment filter (optional)</td><td>OS version, so devices with no MSU in the lookup are not targeted</td></tr>
 <tr><td>Detection rule</td><td><code>Detect-&lt;CVE-ID&gt;.ps1</code></td></tr>
-<tr><td>Assignment</td><td>Required, availability and deadline <b>As soon as possible</b>, Delivery Optimization priority <b>foreground</b></td></tr>
+<tr><td>Assignment</td><td>Required, availability and deadline <b>As soon as possible</b>; Delivery Optimization priority per ring (below)</td></tr>
 </tbody></table>
 <h3>Set the Intune return codes for the restart</h3>
 <p>Before Ring 1, edit the Intune app's return codes (the app's <b>Properties</b>, <b>Program</b>, <b>Return codes</b>) so they match the exit-code table from section 3 and the restart decision from section 5:</p>
 <ol>
 <li>Every code the package returns on success (normally 0) is <b>Success</b>, unless item 3 applies.</li>
 <li><b>3010 is Hard reboot</b> when the restart is enforced with the assignment's grace period (the section 5 default). Leave it as <b>Soft reboot</b> only if the restart is left to the user.</li>
-<li><b>If section 3 showed the 3010 is lost</b> (the package exits 0 where wusa returned 3010), set <b>0 to Hard reboot</b> too. Every successful install then restarts with the assignment's grace period. Devices that are already patched are not affected: detection finds them, so Intune never runs the install. Devices with no MSU in the lookup would restart for nothing, so keep them out with the assignment filter.</li>
+<li><b>If section 3 showed the 3010 is lost</b> (the package exits 0 where wusa returned 3010), set <b>0 to Hard reboot</b> too. Every successful install then restarts with the assignment's grace period. Devices that are already patched are not affected: detection finds them, so Intune never runs the install. Devices with no MSU in the lookup are not affected either: they exit 69001, not 0 (next items).</li>
 <li>1641 stays <b>Hard reboot</b>.</li>
+<li><b>69001 (no MSU for this build) is not added</b> to the return codes. Intune treats it as a failure and never restarts the device for it. Review those devices: either their OS build is missing from the lookup, or they should not be in the ring.</li>
 <li>Any other code seen in the test, such as a wusa failure code or a PSADT 600xx code, stays a <b>failure</b>. Do not map a failure to Success to make a ring look green.</li>
 <li>The timing of the restart is set per ring on the assignment: grace period, countdown dialog and snooze (section 5).</li>
 </ol>
 <p>Return codes belong to the app, so they apply to every ring at once. Set them before Ring 1 and change them mid-rollout only if the restart decision changes; record any change on the change record. In ConfigMgr, set the same mapping on the deployment type's <b>Return Codes</b> tab.</p>
+<h3>Delivery Optimization priority</h3>
+<p>Each Required assignment has a <b>Delivery Optimization priority</b>: content download in <b>background</b> (the default) or <b>foreground</b>. It only changes how fast the content downloads, not when Intune installs the app or when the device restarts.</p>
+<ul>
+<li><b>Background:</b> the download gives way to other network traffic. By default Delivery Optimization aims to use no more than 45% of the available bandwidth. Slower, but users do not notice it.</li>
+<li><b>Foreground:</b> the download is treated like one the user started. By default Delivery Optimization aims to use up to 90% of the available bandwidth, so it competes with the user's other traffic. Faster, but users on slow links can feel it.</li>
+</ul>
+<table class="stack">
+<thead><tr><th>Ring</th><th>Priority</th></tr></thead>
+<tbody>
+<tr><td>Rings 1 to 3</td><td><b>Foreground.</b> Small groups, and the aim is speed.</td></tr>
+<tr><td>Ring 4, component MSU (for example .NET Framework, usually small)</td><td><b>Foreground.</b> The package is small, so the impact on users is low.</td></tr>
+<tr><td>Ring 4, OS cumulative update (often over 1 GB)</td><td><b>Background</b> for the large waves, unless peer sharing or a Connected Cache covers the busy sites. Every device in a wave pulls the content at once.</td></tr>
+</tbody></table>
+<p>Any Delivery Optimization bandwidth limits already set by policy still apply, for foreground and background downloads separately. Check for Group Policy Delivery Optimization settings that conflict with Intune's: they have been reported to leave Win32 app downloads stuck at 0 bytes.</p>
 <p>Intune checks for Win32 app changes about once an hour. To speed up a ring, use the bulk <b>Sync</b> device action on its devices after you assign it.</p>
 <div class="two">
 <div><h3>Ring gates</h3>
