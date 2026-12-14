@@ -9,7 +9,12 @@
     mode. Before touching a host it reads the VM and session host again and
     re-runs the same decision on the fresh data, so a user who signed in after
     the plan was written, or a technician who exempted the host, wins. A host
-    that is running or has a session is skipped.
+    that is running, has a session, or is covered by a resource lock is
+    skipped. The same check runs again after the drain and once more just
+    before the session host and VM are removed.
+
+    In every mode but Enforce, and with -WhatIf, the request function itself
+    refuses anything but a read.
 
     Steps, in order. The VM is deleted last on purpose: its reclaim tags are
     the only work queue, so if any earlier step fails the VM stays, the next
@@ -144,6 +149,9 @@ $guidPattern = '\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
 $Mode = ConvertFrom-AdoMacro $Mode
 if (-not $Mode) { $Mode = 'Report' }
 if ($Mode -inotin @('Report', 'Notify', 'Enforce')) { throw "Mode '$Mode' is not valid. Use Report, Notify, or Enforce." }
+# Only a real Enforce run may send anything but reads. This holds whatever the
+# rest of the script does.
+$script:AvdReadOnly = $Mode -ne 'Enforce' -or [bool]$WhatIfPreference
 $UserAccessMode = ConvertFrom-AdoMacro $UserAccessMode
 if (-not $UserAccessMode) { $UserAccessMode = 'Direct' }
 if ($UserAccessMode -inotin @('Direct', 'Group')) { throw "UserAccessMode '$UserAccessMode' is not valid. Use Direct or Group." }
@@ -184,6 +192,12 @@ foreach ($name in $CmdbTable, $CmdbRetiredField) {
 $plan = Get-Content -LiteralPath $PlanPath -Raw -Encoding utf8 | ConvertFrom-Json -Depth 20
 $today = ConvertTo-AvdReclaimDate -Value ([string]$plan.asOfDate)
 if (-not $today) { throw "Plan '$PlanPath' has no valid asOfDate." }
+# A plan for a future date shortens the notice period. The pipeline only makes
+# one when the lab-only override allows it, and then marks the plan.
+$simulated = [bool](Get-ObjectProperty -InputObject $plan -Path 'simulatedDate')
+if (-not $script:AvdReadOnly -and $today -gt [DateTime]::UtcNow.Date -and -not $simulated) {
+    throw "The plan is dated $($plan.asOfDate), which is in the future. Enforce does not act on it."
+}
 $subscriptionId = [string]$plan.subscriptionId
 $hostPoolId = [string]$plan.hostPoolId
 $platformResourceGroupId = ($hostPoolId -split '/providers/')[0]
@@ -270,6 +284,47 @@ function Get-OtherDesktop {
     return ''
 }
 
+$lockCache = @{ Loaded = $false; Items = @() }
+function Get-ResourceLock {
+    # Names a lock that covers one of the resources, or returns ''. A lock is
+    # inherited from the resource group and the subscription. It would stop the
+    # VM delete only after access and device records were already gone, and
+    # somebody set it to keep the desktop.
+    # https://learn.microsoft.com/azure/azure-resource-manager/management/lock-resources
+    param([Parameter(Mandatory)][string[]]$ResourceId)
+    if (-not $lockCache.Loaded) {
+        $lockCache.Items = @(Get-AvdPagedValue -Resource Arm -Uri "$arm/subscriptions/$subscriptionId/providers/Microsoft.Authorization/locks?api-version=2020-05-01" | ForEach-Object { [string]$_.id })
+        $lockCache.Loaded = $true
+    }
+    foreach ($lockId in $lockCache.Items) {
+        $scope = ($lockId -split '/providers/Microsoft.Authorization/locks/')[0]
+        foreach ($id in $ResourceId) {
+            if ($id -ieq $scope -or $id.StartsWith("$scope/", [StringComparison]::OrdinalIgnoreCase)) { return ($lockId -split '/')[-1] }
+        }
+    }
+    return ''
+}
+
+function Get-PowerState {
+    param([Parameter(Mandatory)]$Vm)
+    return [string](@(Get-ObjectProperty -InputObject $Vm -Path 'properties.instanceView.statuses') |
+        Where-Object { [string]$_.code -like 'PowerState/*' } | Select-Object -First 1 | ForEach-Object { $_.code })
+}
+
+function Test-StillDue {
+    # Reads the VM and session host again and returns why the desktop must no
+    # longer be removed, or ''.
+    param([Parameter(Mandatory)][string]$VmId, [string]$SessionHostId)
+    $liveVm = Invoke-AvdRest -Method GET -Uri "$arm${VmId}?api-version=2024-07-01&`$expand=instanceView" -Resource Arm
+    $liveHost = if ($SessionHostId) { Invoke-AvdRest -Method GET -Uri "$arm${SessionHostId}?api-version=2024-04-03" -Resource Arm } else { $null }
+    $check = Get-AvdReclaimDecision -Vm $liveVm -SessionHost $liveHost -Today $today `
+        -IdleDays ([int]$plan.settings.idleDays) -NoticeDays ([int]$plan.settings.noticeDays) -CamperThreshold ([int]$plan.settings.camperThreshold)
+    if ($check.Action -ne 'Decommission') { return "it is now $($check.Action) ($($check.Reason))" }
+    $state = Get-PowerState -Vm $liveVm
+    if ($state -inotin @('PowerState/deallocated', 'PowerState/stopped')) { return "the VM is '$state'" }
+    return ''
+}
+
 function Remove-ScopedRoleAssignment {
     # Deletes assignments made exactly at Scope (not inherited) whose role is
     # in RoleId, optionally for one principal.
@@ -289,6 +344,13 @@ function Remove-ScopedRoleAssignment {
     return $removed
 }
 
+function Restore-SessionHost {
+    # Puts the new-session setting back to what it was before the drain.
+    param([Parameter(Mandatory)]$SessionHost)
+    $before = (Get-ObjectProperty -InputObject $SessionHost -Path 'properties.allowNewSession') -ne $false
+    [void](Invoke-AvdRest -Method PATCH -Uri "$arm$([string]$SessionHost.id)?api-version=2024-04-03" -Resource Arm -Body @{ properties = @{ allowNewSession = $before } } -AllowNotFound)
+}
+
 foreach ($decision in $deferred) {
     $outcome = if ($Mode -eq 'Enforce') { 'Deferred' } else { 'WouldDo' }
     Add-HostResult -Decision $decision -Outcome $outcome -Detail "Over the cap of $maxDecom decommissions per run; the next run picks it up."
@@ -300,6 +362,8 @@ foreach ($decision in $selected) {
         continue
     }
     $steps = [System.Collections.Generic.List[object]]::new()
+    # The session host this run has drained and not yet removed.
+    $drained = $null
     function Add-Step([string]$Name, [string]$Outcome, [string]$Detail = '') {
         $steps.Add([pscustomobject]@{ step = $Name; outcome = $Outcome; detail = $Detail })
     }
@@ -322,10 +386,18 @@ foreach ($decision in $selected) {
             Add-HostResult -Decision $decision -Outcome 'Skipped' -Detail "State changed since the plan: now $($fresh.Action) ($($fresh.Reason))"
             continue
         }
-        $powerState = [string](@(Get-ObjectProperty -InputObject $vm -Path 'properties.instanceView.statuses') |
-            Where-Object { [string]$_.code -like 'PowerState/*' } | Select-Object -First 1 | ForEach-Object { $_.code })
+        $powerState = Get-PowerState -Vm $vm
         if ($powerState -inotin @('PowerState/deallocated', 'PowerState/stopped')) {
             Add-HostResult -Decision $decision -Outcome 'Skipped' -Detail "The VM is '$powerState'; only a stopped VM is decommissioned."
+            continue
+        }
+
+        $attached = @($vmId, [string](Get-ObjectProperty -InputObject $vm -Path 'properties.storageProfile.osDisk.managedDisk.id')) +
+            @(@(Get-ObjectProperty -InputObject $vm -Path 'properties.networkProfile.networkInterfaces') | Where-Object { $_ } | ForEach-Object { [string]$_.id }) +
+            @([string](Get-ObjectProperty -InputObject $sessionHost -Path 'id'))
+        $lock = Get-ResourceLock -ResourceId @($attached | Where-Object { $_ })
+        if ($lock) {
+            Add-HostResult -Decision $decision -Outcome 'Skipped' -Detail "The resource lock '$lock' protects this desktop. Remove the lock, or exempt the desktop."
             continue
         }
 
@@ -344,6 +416,7 @@ foreach ($decision in $selected) {
             if ($otherDesktop) { $keepAccess = "$upn has another desktop: $otherDesktop." }
             elseif (-not $userId) { $keepAccess = "$upn no longer exists in Entra." }
         }
+        elseif (-not $sessionHost) { $keepAccess = 'Handled by the earlier run that removed the session host.' }
         elseif ($requestedFor) {
             $keepOutcome = 'Warning'
             $keepAccess = "AVD has no assigned user for this desktop. The RequestedFor tag names $requestedFor, but a tag does not prove who used it; check that user's access by hand."
@@ -362,7 +435,18 @@ foreach ($decision in $selected) {
         # --- 1. Drain -------------------------------------------------------
         if ($sessionHost) {
             [void](Invoke-AvdRest -Method PATCH -Uri "$arm$([string]$sessionHost.id)?api-version=2024-04-03" -Resource Arm -Body @{ properties = @{ allowNewSession = $false } } -AllowNotFound)
+            $drained = $sessionHost
             Add-Step 'Drain' 'Done'
+            # The user may have connected between the check above and the
+            # drain. New sessions are refused from here on, so checking once
+            # more closes that gap.
+            $changed = Test-StillDue -VmId $vmId -SessionHostId ([string]$sessionHost.id)
+            if ($changed) {
+                Restore-SessionHost -SessionHost $drained
+                $drained = $null
+                Add-HostResult -Decision $decision -Outcome 'Skipped' -Detail "Stopped before anything was removed: $changed. New sessions are allowed again." -Steps $steps
+                continue
+            }
         }
 
         # --- 2. VM-scoped role assignments (non-fatal) ---------------------
@@ -406,11 +490,18 @@ foreach ($decision in $selected) {
             $nameFilter = [Uri]::EscapeDataString("displayName eq '$vmName'")
             $devices = @(Get-AvdPagedValue -Resource Graph -Uri "$graph/devices?`$filter=$nameFilter&`$select=id,deviceId,displayName,trustType" |
                 Where-Object { [string]$_.displayName -ceq $vmName -and [string]$_.trustType -ieq 'AzureAd' })
+            if ($devices.Count -gt 1) {
+                # The name is all that ties a device record to this VM, so
+                # with several there is no telling which one is right.
+                Add-Step 'DeleteDevices' 'Warning' "$($devices.Count) Entra devices are named '$vmName'; none was deleted from Entra or Intune. Remove the right one by hand."
+                Write-Warning "${vmName}: several Entra devices share this name; none was deleted."
+                $devices = @()
+            }
             $deviceIds = @($devices | ForEach-Object { [string]$_.deviceId })
             if ($intuneCleanup) {
                 $managedFilter = [Uri]::EscapeDataString("deviceName eq '$vmName'")
                 $managed = @(Get-AvdPagedValue -Resource Graph -Uri "$graph/deviceManagement/managedDevices?`$filter=$managedFilter&`$select=id,deviceName,azureADDeviceId" |
-                    Where-Object { $deviceIds -icontains [string]$_.azureADDeviceId })
+                    Where-Object { [string]$_.deviceName -ieq $vmName -and $deviceIds -icontains [string]$_.azureADDeviceId })
                 foreach ($record in $managed) {
                     [void](Invoke-AvdRest -Method DELETE -Uri "$graph/deviceManagement/managedDevices/$([string]$record.id)" -Resource Graph -AllowNotFound)
                 }
@@ -452,10 +543,14 @@ foreach ($decision in $selected) {
         # --- 7. Session host ------------------------------------------------
         # Removed only after the access steps: the registration holds the
         # assigned user, and a retry after a failed step still needs it.
+        $changed = Test-StillDue -VmId $vmId -SessionHostId ([string](Get-ObjectProperty -InputObject $sessionHost -Path 'id'))
+        if ($changed) { throw "The VM is not deleted: $changed." }
+        # Marks that the registration goes because of this decommission. A due
+        # VM with no registration and no marker is never deleted.
+        Set-AvdResourceTag -ResourceId $vmId -Operation Merge -Tags @{ $script:AvdReclaimTag.DecomStartedOn = (Format-AvdReclaimDate -Date $today) } -Confirm:$false
         if ($sessionHost) {
-            # force=true only matters if a session appeared; the VM is
-            # stopped, so none can be active.
             [void](Invoke-AvdRest -Method DELETE -Uri "$arm$([string]$sessionHost.id)?api-version=2024-04-03&force=true" -Resource Arm -AllowNotFound)
+            $drained = $null
             [void]$removedIds.Add([string]$sessionHost.id)
             Add-Step 'RemoveSessionHost' 'Done'
         }
@@ -489,7 +584,7 @@ foreach ($decision in $selected) {
         if ($snHeaders -and $fresh.Ritm) {
             try {
                 $query = [Uri]::EscapeDataString("number=$($fresh.Ritm)")
-                $ritm = @((Invoke-RestMethod -Method Get -Headers $snHeaders -Uri "$ServiceNowInstanceUrl/api/now/table/sc_req_item?sysparm_query=$query&sysparm_fields=sys_id,number&sysparm_limit=1").result) | Select-Object -First 1
+                $ritm = @((Invoke-RestMethod -Method Get -Headers $snHeaders -Uri "$ServiceNowInstanceUrl/api/now/table/sc_req_item?sysparm_query=$query&sysparm_fields=sys_id,number&sysparm_limit=1").result) | Where-Object { [string]$_.number -ieq $fresh.Ritm } | Select-Object -First 1
                 if ($ritm) {
                     $note = "Virtual desktop $vmName was decommissioned on $(Format-AvdReclaimDate -Date $today) after the unused-desktop notice period. $($fresh.Reason)"
                     $noteBody = @{ work_notes = $note } | ConvertTo-Json -Compress
@@ -504,7 +599,15 @@ foreach ($decision in $selected) {
         Add-HostResult -Decision $decision -Outcome 'Done' -Detail "Decommissioned. $($fresh.Reason)" -Steps $steps
     }
     catch {
-        Add-HostResult -Decision $decision -Outcome 'Failed' -Detail "Stopped; the VM is kept and the next run retries: $($_.Exception.Message)" -Steps $steps
+        $problem = $_.Exception.Message
+        if ($drained) {
+            # Otherwise the user could not sign in to keep the desktop.
+            try { Restore-SessionHost -SessionHost $drained }
+            catch { $problem += " New sessions are still blocked on the session host: $($_.Exception.Message)" }
+        }
+        $removed = @($steps | Where-Object { $_.outcome -eq 'Done' -and $_.step -ne 'Drain' } | ForEach-Object step)
+        if ($removed.Count -gt 0) { $problem += " Already done: $($removed -join ', ')." }
+        Add-HostResult -Decision $decision -Outcome 'Failed' -Detail "Stopped; the VM is kept and the next run retries: $problem" -Steps $steps
     }
 }
 

@@ -27,6 +27,8 @@ Describe 'Invoke-AvdReclaimMock' {
         $members -join ' ' | Should -Match 'id-finley'
         $members -join ' ' | Should -Match 'id-harper'
         @(Get-Change $script:out | Where-Object Method -EQ 'SERVICENOW').Count | Should -Be 0
+        # Not registered, unreadable exemption, locked: not one change.
+        @(Get-Change $script:out | Where-Object Target -Match 'AVD00000(17|18|19)').Count | Should -Be 0
     }
 
     It 'changes nothing in Report mode, even with an unfinished ServiceNow setup' {
@@ -91,12 +93,14 @@ Describe 'Invoke-AvdReclaimDryRun example' {
             $rg = '/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups'
             $pool = "$rg/rg-avd/providers/Microsoft.DesktopVirtualization/hostPools/vdpool-test"
             $vmRoot = "$rg/rg-hosts/providers/Microsoft.Compute/virtualMachines"
-            $due = @{ ManagedBy = 'AvdProduction'; ReclaimTaggedOn = '2026-11-01'; ReclaimNotifiedOn = '2026-11-01'; ReclaimExpireOn = '2026-11-08'; ReclaimTagCount = '1' }
+            $due = @{ ManagedBy = 'AvdProduction'; ReclaimTaggedOn = '2026-11-01'; ReclaimNotifiedOn = '2026-11-01'; ReclaimNotifiedUser = 'user1@example.test'; ReclaimExpireOn = '2026-11-08'; ReclaimTagCount = '1' }
             $makeVm = { param($Name, $Tags) @{ id = "$vmRoot/$Name"; name = $Name; tags = $Tags; properties = @{ instanceView = @{ statuses = @(@{ code = 'PowerState/deallocated' }) } } } }
             $makeHost = { param($Name) @{ id = "$pool/sessionHosts/$Name.example.test"; name = "vdpool-test/$Name.example.test"; properties = @{ lastHeartBeat = '2026-09-01T00:00:00Z'; sessions = 0; assignedUser = 'user1@example.test'; resourceId = "$vmRoot/$Name" } } }
             $answer = switch -Regex ([Uri]::UnescapeDataString([string]$Uri)) {
                 '/\$batch$' { @{ responses = @(@{ id = '0'; status = 200; body = @{ displayName = 'User One'; givenName = 'User'; mail = 'user1@example.test'; accountEnabled = $true } }) }; break }
                 '/users/' { @{ id = 'u1' }; break }
+                '/tags/default\?' { @{ properties = @{ tags = @{ ManagedBy = 'AvdProduction' } } }; break }
+                '/locks\?' { @{ value = @() }; break }
                 '/resources\?' { @{ value = @() }; break }
                 'DesktopVirtualization/hostPools\?' { @{ value = @(@{ id = $pool; name = 'vdpool-test'; properties = @{ hostPoolType = 'Personal' } }) }; break }
                 '/sessionHosts\?' { @{ value = @((& $makeHost 'AVD001'), (& $makeHost 'AVD002')) }; break }

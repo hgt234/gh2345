@@ -57,6 +57,7 @@ $ErrorActionPreference = 'Stop'
 
 $Mode = ConvertFrom-AdoMacro $Mode
 if (-not $Mode) { $Mode = 'Report' }
+$script:AvdReadOnly = $Mode -eq 'Report' -or [bool]$WhatIfPreference
 $MailMode = ConvertFrom-AdoMacro $MailMode
 if (-not $MailMode) { $MailMode = 'Graph' }
 $SenderMailbox = ConvertFrom-AdoMacro $SenderMailbox
@@ -108,6 +109,16 @@ if ($campers.Count -gt 0) {
     [void]$md.AppendLine('| Host | User | Times flagged | Today |')
     [void]$md.AppendLine('|---|---|---|---|')
     foreach ($camper in $campers) { [void]$md.AppendLine("| $($camper.VmName) | $($camper.AssignedUser) | $($camper.Flags) | $($camper.Action) |") }
+    [void]$md.AppendLine()
+}
+$reviews = @($plan.hosts | Where-Object { $_.PSObject.Properties['Review'] -and $_.Review })
+if ($reviews.Count -gt 0) {
+    [void]$md.AppendLine('### Check by hand')
+    [void]$md.AppendLine('These desktops are left alone until somebody looks at them.')
+    [void]$md.AppendLine()
+    [void]$md.AppendLine('| Host | Why |')
+    [void]$md.AppendLine('|---|---|')
+    foreach ($item in $reviews) { [void]$md.AppendLine("| $($item.VmName) | $(ConvertTo-MdCell $item.Reason) |") }
     [void]$md.AppendLine()
 }
 foreach ($orphan in @($plan.orphanSessionHosts)) {

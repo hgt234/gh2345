@@ -32,6 +32,11 @@
       AVD0000015  not built by this automation
       AVD0000016  due, with no assigned user in AVD, only a tag: nobody's
                   access is removed
+      AVD0000017  due, but not registered in the host pool: never removed,
+                  listed under "Check by hand"
+      AVD0000018  due, with an exemption date that cannot be read: treated as
+                  exempt, listed under "Check by hand"
+      AVD0000019  due, but protected by a resource lock: skipped
       AVD0000099  registration whose VM is gone
 
     Everything is written to OutputDirectory: one folder per day with the
@@ -173,34 +178,42 @@ function Add-MockDesktop {
 
 function Get-MockFlag {
     # The tags of a desktop flagged and notified this many days before the first run.
-    param([int]$FlaggedFor, [int]$Count = 1, [switch]$NotNotified)
+    param([int]$FlaggedFor, [string]$User = 'none', [int]$Count = 1, [switch]$NotNotified)
     $flag = @{ ReclaimTaggedOn = $StartDate.AddDays(-$FlaggedFor).ToString('yyyy-MM-dd'); ReclaimTagCount = "$Count" }
     if (-not $NotNotified) {
         $flag.ReclaimNotifiedOn = $flag.ReclaimTaggedOn
+        $flag.ReclaimNotifiedUser = $(if ($User -eq 'none') { $User } else { "$User@example.test" })
         $flag.ReclaimExpireOn = $StartDate.AddDays(7 - $FlaggedFor).ToString('yyyy-MM-dd')
     }
     return $flag
 }
 
-foreach ($name in 'avery', 'blake', 'casey', 'devon', 'emery', 'finley', 'gray', 'harper', 'indigo', 'jamie', 'kendall', 'parker') { Add-MockUser $name }
+foreach ($name in 'avery', 'blake', 'casey', 'devon', 'emery', 'finley', 'gray', 'harper', 'indigo', 'jamie', 'kendall', 'parker', 'quinn', 'reese', 'sage') { Add-MockUser $name }
 Add-MockUser 'lee' $false
 Add-MockDesktop 'AVD0000001' 'avery' -IdleFor 2 -Power 'running'
 Add-MockDesktop 'AVD0000002' 'blake' -IdleFor 35
 Add-MockDesktop 'AVD0000003' 'casey' -IdleFor 45 -Tags @{ ReclaimTagCount = '2' }
-Add-MockDesktop 'AVD0000004' 'devon' -IdleFor 1 -Tags (Get-MockFlag -FlaggedFor 3)
-Add-MockDesktop 'AVD0000005' 'emery' -IdleFor 40 -Tags (Get-MockFlag -FlaggedFor 1 -NotNotified)
-Add-MockDesktop 'AVD0000006' 'finley' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9)
-Add-MockDesktop 'AVD0000007' 'gray' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9)
+Add-MockDesktop 'AVD0000004' 'devon' -IdleFor 1 -Tags (Get-MockFlag -FlaggedFor 3 -User 'devon')
+Add-MockDesktop 'AVD0000005' 'emery' -IdleFor 40 -Tags (Get-MockFlag -FlaggedFor 1 -User 'emery' -NotNotified)
+Add-MockDesktop 'AVD0000006' 'finley' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9 -User 'finley')
+Add-MockDesktop 'AVD0000007' 'gray' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9 -User 'gray')
 Add-MockDesktop 'AVD0000008' 'gray' -TagUser 'someone.else' -IdleFor 1 -Pool 'vdpool-mock-other'
-Add-MockDesktop 'AVD0000009' 'harper' -TagUser 'parker' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9)
-Add-MockDesktop 'AVD0000010' 'indigo' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9) -Power 'running'
+Add-MockDesktop 'AVD0000009' 'harper' -TagUser 'parker' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9 -User 'harper')
+Add-MockDesktop 'AVD0000010' 'indigo' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9 -User 'indigo') -Power 'running'
 Add-MockDesktop 'AVD0000011' 'jamie' -IdleFor 90 -Tags @{ ReclaimExemptUntil = $StartDate.AddDays(30).ToString('yyyy-MM-dd'); ReclaimExemptReason = 'INC0000001; on leave' }
 Add-MockDesktop 'AVD0000012' 'kendall' -IdleFor 50 -Tags @{ ReclaimExemptUntil = $StartDate.AddDays(-1).ToString('yyyy-MM-dd'); ReclaimExemptReason = 'INC0000002; on leave' }
 Add-MockDesktop 'AVD0000013' 'lee' -IdleFor 33
 Add-MockDesktop 'AVD0000014' -IdleFor 33
 Add-MockDesktop 'AVD0000015' 'avery' -IdleFor 90 -Managed $false
-Add-MockDesktop 'AVD0000016' -TagUser 'parker' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9)
+Add-MockDesktop 'AVD0000016' -TagUser 'parker' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9 -User 'parker')
 [void]$mockEstate.Members.Add('id-parker')
+Add-MockDesktop 'AVD0000017' 'quinn' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9 -User 'quinn')
+$mockEstate.SessionHosts.Remove("$avdGroup/hostPools/vdpool-mock/sessionHosts/AVD0000017.example.test")
+$unreadable = Get-MockFlag -FlaggedFor 9 -User 'reese'
+$unreadable.ReclaimExemptUntil = 'end of March'
+Add-MockDesktop 'AVD0000018' 'reese' -IdleFor 60 -Tags $unreadable
+Add-MockDesktop 'AVD0000019' 'sage' -IdleFor 60 -Tags (Get-MockFlag -FlaggedFor 9 -User 'sage')
+$lockId = "$hostsGroup/providers/Microsoft.Compute/virtualMachines/AVD0000019/providers/Microsoft.Authorization/locks/keep-this-desktop"
 $orphanId = "$avdGroup/hostPools/vdpool-mock/sessionHosts/AVD0000099.example.test"
 $mockEstate.SessionHosts[$orphanId] = @{ id = $orphanId; name = 'vdpool-mock/AVD0000099.example.test'; properties = @{ lastHeartBeat = $null; sessions = 0; assignedUser = 'former.user@example.test'; resourceId = "$hostsGroup/providers/Microsoft.Compute/virtualMachines/AVD0000099" } }
 
@@ -248,7 +261,8 @@ function Get-MockResponse {
             Add-MockChange "TAG $($body.operation)" $Matches.id (@($names | Sort-Object) -join ', ')
             return @{ Status = 200; Body = @{} }
         }
-        # ARM: role assignments
+        # ARM: locks and role assignments
+        '^GET /subscriptions/[^/]+/providers/Microsoft\.Authorization/locks$' { return & $list @(@{ id = $lockId; properties = @{ level = 'CanNotDelete' } }) }
         '^GET (?<scope>.+)/providers/Microsoft\.Authorization/roleAssignments$' {
             $scope = $Matches.scope
             return & $list ($mockEstate.Roles.Values | Where-Object { $_.properties.scope -eq $scope -and (-not $quoted -or $_.properties.principalId -eq $quoted) })
@@ -356,7 +370,7 @@ for ($day = 1; $day -le $Days; $day++) {
     Write-Output "`n=== Day $day of ${Days}: $($mockEstate.Today.ToString('yyyy-MM-dd')), $Mode mode ==="
 
     & (Join-Path $scriptsRoot 'Get-AvdReclaimPlan.ps1') -SubscriptionId ($subscription -split '/')[-1] -SessionHostResourceGroupName 'rg-mock-hosts' `
-        -PlatformResourceGroupName 'rg-mock-avd' -HostPoolName 'vdpool-mock' -AsOfDate $mockEstate.Today -PlanPath $planPath
+        -PlatformResourceGroupName 'rg-mock-avd' -HostPoolName 'vdpool-mock' -AsOfDateOverride $mockEstate.Today.ToString('yyyy-MM-dd') -AllowDateOverride 'true' -PlanPath $planPath 3>$null
     & (Join-Path $scriptsRoot 'Invoke-AvdReclaimNotice.ps1') -PlanPath $planPath -ResultPath $noticePath -Mode $Mode `
         -SenderMailbox 'avd-notices@example.test' -EucMailbox 'euc-team@example.test' -SupportText 'Questions? Contact the service desk.' -Confirm:$false
     $decomArguments = @{

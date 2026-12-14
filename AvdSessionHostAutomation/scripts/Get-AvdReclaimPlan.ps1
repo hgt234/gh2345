@@ -90,6 +90,7 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'AvdReclaim.Common.ps1')
+$script:AvdReadOnly = $true
 
 function ConvertTo-Setting {
     param([string]$Value, [int]$Default, [int]$Minimum, [int]$Maximum, [string]$Name)
@@ -130,24 +131,27 @@ if ($poolType -ine 'Personal') {
 $sessionHosts = Get-AvdPagedValue -Resource Arm -Uri "$script:AvdArmUrl$hostPoolId/sessionHosts?api-version=2024-04-03"
 $vms = Get-AvdPagedValue -Resource Arm -Uri "$script:AvdArmUrl/subscriptions/$SubscriptionId/resourceGroups/$SessionHostResourceGroupName/providers/Microsoft.Compute/virtualMachines?api-version=2024-07-01"
 
-# Index session hosts by VM resource ID first (exact), and by leaf name as a
-# fallback for hosts that report no resourceId.
+# Index session hosts by VM resource ID. The VM name is only used for a host
+# that reports no resource ID: when it does report one, a VM with the same name
+# in another resource group is a different desktop.
 $byVmId = @{}
 $byName = @{}
 foreach ($sessionHost in $sessionHosts) {
     $resourceId = [string](Get-ObjectProperty -InputObject $sessionHost -Path 'properties.resourceId')
-    if ($resourceId) { $byVmId[$resourceId.ToLowerInvariant()] = $sessionHost }
-    $leaf = Get-AvdSessionHostLeafName -Name ([string]$sessionHost.name)
-    if ($leaf) { $byName[$leaf.ToLowerInvariant()] = $sessionHost }
+    $index = if ($resourceId) { $byVmId } else { $byName }
+    $key = $(if ($resourceId) { $resourceId } else { Get-AvdSessionHostLeafName -Name ([string]$sessionHost.name) }).ToLowerInvariant()
+    if (-not $key) { continue }
+    if (-not $index.ContainsKey($key)) { $index[$key] = [System.Collections.Generic.List[object]]::new() }
+    $index[$key].Add($sessionHost)
 }
 
 $decisions = [System.Collections.Generic.List[object]]::new()
 $matchedHosts = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($vm in $vms) {
-    $sessionHost = $byVmId[([string]$vm.id).ToLowerInvariant()]
-    if (-not $sessionHost) { $sessionHost = $byName[([string]$vm.name).ToLowerInvariant()] }
-    if ($sessionHost) { [void]$matchedHosts.Add([string]$sessionHost.id) }
-    $decisions.Add((Get-AvdReclaimDecision -Vm $vm -SessionHost $sessionHost -Today $today `
+    $registrations = @(foreach ($list in $byVmId[([string]$vm.id).ToLowerInvariant()], $byName[([string]$vm.name).ToLowerInvariant()]) { if ($list) { $list } })
+    foreach ($registration in $registrations) { [void]$matchedHosts.Add([string]$registration.id) }
+    $sessionHost = if ($registrations.Count -gt 0) { $registrations[0] } else { $null }
+    $decisions.Add((Get-AvdReclaimDecision -Vm $vm -SessionHost $sessionHost -RegistrationCount $registrations.Count -Today $today `
         -IdleDays $settings.idleDays -NoticeDays $settings.noticeDays -CamperThreshold $settings.camperThreshold))
 }
 
@@ -178,6 +182,9 @@ $plan | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $PlanPath -Encoding 
 
 $counts = $decisions | Group-Object Action | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" }
 Write-Output "Reclaim plan for '$HostPoolName' on $($plan.asOfDate): $($decisions.Count) VM(s); $($counts -join ', '). Orphan session hosts: $($orphans.Count)."
+foreach ($decision in $decisions | Where-Object Review) {
+    Write-Warning "$($decision.VmName): $($decision.Reason)"
+}
 foreach ($decision in $decisions | Where-Object Action -in 'Flag', 'Clear', 'RetryNotify', 'Decommission') {
     Write-Output ("  {0,-13} {1,-16} {2}" -f $decision.Action, $decision.VmName, $decision.Reason)
 }

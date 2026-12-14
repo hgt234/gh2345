@@ -53,8 +53,9 @@ The plan, results, and summary are published as the run artifact
 ## 3. The activity signal
 
 A desktop counts as used on the date of its session host's
-`lastHeartBeat`, or today if it has a live session. If it has never sent a
-heartbeat, the VM's creation time is used instead.
+`lastHeartBeat`, or today if it has a live session. A VM created after that
+heartbeat counts as used on its creation date. If AVD reports no heartbeat,
+the desktop is left alone and listed for a person to check.
 
 The heartbeat shows the AVD agent was running, not that a person signed in.
 It works as a usage signal here because idle desktops are always
@@ -83,6 +84,8 @@ technicians can read them in the portal.
 | `ReclaimTaggedOn` | `2026-11-20` | Date flagged as idle (UTC) |
 | `ReclaimNotifiedOn` | `2026-11-20` | Date the notice was sent. **Written only after the send succeeds.** No decommission happens without it |
 | `ReclaimExpireOn` | `2026-11-27` | Last day of the notice period. Decommission happens on a later run |
+| `ReclaimNotifiedUser` | `user@contoso.com` | Who the notice was about (`none` for an unassigned desktop). If the desktop gets another user, a new notice is sent |
+| `ReclaimDecomStartedOn` | `2026-11-28` | Written just before the session host is removed. Only a VM with this tag may be deleted without a registered session host |
 | `ReclaimTagCount` | `3` | How many times this desktop has ever been flagged. Never reset |
 | `ReclaimLastClearedOn` | `2026-11-22` | Last time a flag was cleared because the desktop was used |
 | `ReclaimExemptUntil` | `2027-01-15` | Exempt through this date |
@@ -101,15 +104,21 @@ has a Pester test.
 |---|---|
 | No `ManagedBy=AvdProduction` tag | Skip |
 | `ReclaimExemptUntil` is today or later | Skip |
-| `ReclaimExemptUntil` has passed or cannot be read | Exemption tags removed, then evaluated normally |
+| `ReclaimExemptUntil` cannot be read | Skip, check by hand. The desktop stays protected |
+| `ReclaimExemptUntil` has passed | Exemption tags removed. If the desktop is still flagged, the flag is cleared as well, so a new notice follows; otherwise it is evaluated normally |
+| More than one session host registered for the VM | Skip, check by hand |
+| No session host registered | Skip; check by hand if it is flagged. Only a due VM with `ReclaimDecomStartedOn` goes on to **Decommission** |
+| AVD reports no heartbeat | Skip, check by hand |
 | Not flagged, last used fewer than 30 days ago | Nothing |
 | Not flagged, last used 30 or more days ago | **Flag** and send the notice |
-| Flagged, and used on or after the flag date | **Clear** the flag and keep the count |
-| Flagged, notice never sent successfully | **Retry** the notice |
+| Flagged, and used on or after the flag date, or within the last 30 days | **Clear** the flag and keep the count |
+| Flagged, but no notice sent since the flag, or it went to another user | **Retry** the notice, with a new notice period |
 | Flagged and notified, today is on or before the expiry | Nothing (waiting) |
 | Flagged and notified, today is after the expiry | **Decommission** |
-| `ReclaimTaggedOn` is not a `yyyy-MM-dd` date | Clear. A corrupt flag never leads to a delete |
-| No session host registered | Skip, unless it is a due decommission that already removed the session host on an earlier run |
+| `ReclaimTaggedOn` is not a `yyyy-MM-dd` date, or is in the future | Clear. A corrupt flag never leads to a delete |
+
+"Check by hand" desktops are never changed. They are listed under that
+heading in the run summary, and as warnings in the Plan step.
 
 The notice period is never shortened. The expiry is the later of
 `ReclaimExpireOn` and `ReclaimNotifiedOn` + 7 days, so changing the tag by
@@ -143,7 +152,12 @@ hand cannot bring a deletion forward.
 The decommission step runs only in Enforce mode. Before acting on a host it
 reads the VM and session host again and re-runs the decision on that fresh
 data. A user who signed in, or a technician who exempted the host, after
-the plan was written always wins. A VM that is running is skipped.
+the plan was written always wins. The same check runs again right after the
+drain and once more just before the session host and VM are removed, so a user
+who connects in between keeps the desktop.
+
+These are skipped: a VM that is running, and a VM covered by a resource lock
+(on the VM, its disk, its NIC, the resource group, or the subscription).
 
 | # | Step | If it fails |
 |---|---|---|
@@ -152,7 +166,7 @@ the plan was written always wins. A VM that is running is skipped.
 | 3a | Remove the user's Desktop Virtualization User grant on the app group (Direct mode) | Warning; the run continues |
 | 3b | Remove the user from the workload access group | Host stops; retried next run |
 | 4 | Delete the Intune managed device (matched to the Entra device ID) | Host stops; retried next run |
-| 5 | Delete the Entra device | Host stops; retried next run |
+| 5 | Delete the Entra device. If several devices have the VM's name, steps 4 and 5 delete none and record a warning | Host stops; retried next run |
 | 6 | Set the ServiceNow CMDB CI to Retired (only when `AVD_RECLAIM_SERVICENOW_ENABLED` is `true`) | Host stops; retried next run. No CI, or several with that name: warning, nothing changed |
 | 7 | Remove the session host from the pool | Host stops; retried next run |
 | 8 | Delete the VM. The OS disk and NIC go with it (`deleteOption=Delete`, set by the build) | Host stops; retried next run |
@@ -176,7 +190,12 @@ the plan was written always wins. A VM that is running is skipped.
   "already gone" (404) as done.
 - **Circuit breaker:** at most `AVD_RECLAIM_MAX_DECOM_PER_RUN` decommissions
   per workload per run. A fault in the usage signal cannot remove the whole
-  estate in one day.
+  estate in one run. The cap is per run, not per day: every extra Enforce run
+  can remove that many again.
+- **After a failure:** new sessions are allowed again if the session host is
+  still there, and the result lists what was already removed. If access was
+  already removed, exempting the desktop does not give it back; do that by
+  hand.
 - **ServiceNow switch:** steps 6 and 9 are off until
   `AVD_RECLAIM_SERVICENOW_ENABLED` is `true` in `avd-prod-reclaim`. Off is
   the default, and undefined counts as off. While it is off, the
@@ -209,6 +228,20 @@ Recommended rollout per workload:
 3. **Enforce.**
 
 To stop deletions immediately, set the workload back to `Notify`.
+
+- **Report cannot change anything.** Besides choosing what to do by mode, the
+  scripts lock themselves to reads in `Report` and with `-WhatIf`: the request
+  function refuses anything else, and the mail function refuses to send. The
+  decommission step is locked in every mode but `Enforce`.
+- **An unknown mode stops the run.** Only an empty or undefined value means
+  `Report`.
+- **Set the mode in the workload's own group.** A value in `avd-prod-reclaim`
+  applies to every workload that does not set its own.
+- **First Enforce run:** desktops notified while in `Notify` can already be
+  past their notice period and are removed on the first run, up to the cap.
+  Read the last `Notify` summary before switching.
+- **"Sent" means accepted by the mail system.** A message that bounces later
+  still counts as a notice.
 
 ## 9. Campers
 
@@ -381,9 +414,10 @@ The decommission removed:
   failed too. The summary step now creates the folder and writes a note.
 
 **Still not run live:**
-- Finding the user's other desktops from AVD assignments, and removing the
-  session host after the access steps. Both were changed after this lab run
-  and are covered by the offline tests and the mock.
+- Everything changed after this lab run, which is covered by the offline
+  tests and the mock: finding the user's other desktops from AVD assignments,
+  the order of the decommission steps, the checks after the drain and before
+  the delete, resource locks, and the notified-user and started tags.
 - The Intune record delete (the lab tenant has no Intune).
 - The ServiceNow CMDB retire and RITM note. Confirm the `install_status`
   value for Retired on your instance.

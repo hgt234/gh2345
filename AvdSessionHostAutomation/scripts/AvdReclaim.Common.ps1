@@ -36,7 +36,19 @@ $script:AvdReclaimTag = [ordered]@{
     LastClearedOn  = 'ReclaimLastClearedOn'
     ExemptUntil    = 'ReclaimExemptUntil'
     ExemptReason   = 'ReclaimExemptReason'
+    NotifiedUser   = 'ReclaimNotifiedUser'
+    DecomStartedOn = 'ReclaimDecomStartedOn'
 }
+# Every tag that belongs to one flag. They are always removed together, so a
+# notice from an earlier flag can never count for a later one.
+$script:AvdReclaimFlagTag = @{
+    ReclaimTaggedOn = ''; ReclaimExpireOn = ''; ReclaimNotifiedOn = ''; ReclaimNotifiedUser = ''; ReclaimDecomStartedOn = ''
+}
+# While this is true, Invoke-AvdRest refuses every request that could change
+# something and Send-AvdReclaimMail refuses to send. The scripts set it in
+# Report mode and with -WhatIf, so that a mistake elsewhere still cannot
+# change anything.
+$script:AvdReadOnly = $false
 $script:AvdReclaimDateFormat = 'yyyy-MM-dd'
 $script:AvdArmUrl = 'https://management.azure.com'
 $script:AvdGraphUrl = 'https://graph.microsoft.com'
@@ -63,6 +75,11 @@ function Get-TagValue {
     <#
     .SYNOPSIS
         Case-insensitive tag read that is safe under StrictMode.
+    .DESCRIPTION
+        Anyone who can tag a VM chooses this text, and it ends up in the
+        pipeline log. Control characters and the ## that starts an Azure
+        DevOps logging command are broken up, so a tag cannot set a pipeline
+        variable such as the mode.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -73,12 +90,12 @@ function Get-TagValue {
     $tags = $tagsProperty.Value
     if ($tags -is [System.Collections.IDictionary]) {
         foreach ($key in $tags.Keys) {
-            if ([string]$key -ieq $Name) { return [string]$tags[$key] }
+            if ([string]$key -ieq $Name) { return ([string]$tags[$key] -replace '\p{C}', ' ' -replace '##', '# #') }
         }
         return ''
     }
     $tag = $tags.PSObject.Properties | Where-Object Name -IEQ $Name | Select-Object -First 1
-    if ($tag) { return [string]$tag.Value }
+    if ($tag) { return ([string]$tag.Value -replace '\p{C}', ' ' -replace '##', '# #') }
     return ''
 }
 
@@ -126,7 +143,11 @@ function ConvertTo-AvdUtcDateTime {
     [CmdletBinding()]
     param($Value)
     if ($null -eq $Value) { return $null }
-    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    if ($Value -is [datetime]) {
+        # A time without a zone is UTC in ARM, not the agent's local time.
+        if ($Value.Kind -eq [DateTimeKind]::Unspecified) { return [datetime]::SpecifyKind($Value, [DateTimeKind]::Utc) }
+        return $Value.ToUniversalTime()
+    }
     if ($Value -is [DateTimeOffset]) { return $Value.UtcDateTime }
     $text = [string]$Value
     if ([string]::IsNullOrWhiteSpace($text)) { return $null }
@@ -283,6 +304,10 @@ function Invoke-AvdRest {
         [switch]$AllowNotFound,
         [ValidateRange(1, 10)][int]$MaxAttempts = 5
     )
+    # The Graph $batch POST only ever carries GET requests here.
+    if ($script:AvdReadOnly -and $Method -ne 'GET' -and $Uri -ne "$script:AvdGraphUrl/v1.0/`$batch") {
+        throw "Read-only run: refused to send $Method $Uri. Nothing was changed."
+    }
     $jsonBody = $null
     if ($PSBoundParameters.ContainsKey('Body') -and $null -ne $Body) {
         $jsonBody = if ($Body -is [string]) { $Body } else { $Body | ConvertTo-Json -Depth 20 -Compress }
@@ -329,6 +354,9 @@ function Get-AvdPagedValue {
     while ($next) {
         if (++$pages -gt $MaxPages) { throw "Paging stopped after $MaxPages pages of $Uri." }
         $page = Invoke-AvdRest -Method GET -Uri $next -Resource $Resource -Headers $Headers
+        # An answer without a value list is a fault, not an empty list. Taking
+        # it as empty would make every desktop look unregistered.
+        if ($null -eq $page -or -not $page.PSObject.Properties['value']) { throw "The answer to GET $next has no 'value' list." }
         foreach ($item in @(Get-ObjectProperty -InputObject $page -Path 'value')) {
             if ($null -ne $item) { $items.Add($item) }
         }
@@ -437,10 +465,20 @@ function Get-AvdReclaimDecision {
           Decommission  notified, the notice period has passed, still unused
         ClearExemption is set when an exemption has run out, so the caller
         removes those tags whatever the Action is.
+        Review is set on a Skip that a person should look at.
+
+        When something does not add up, the answer is never Decommission. It
+        needs, all at once: a registered host with a readable heartbeat (or
+        the marker of a decommission that had already started), no use since
+        the flag, a full idle period, and a notice that was sent after the
+        flag, to the user who has the desktop now, a full notice period ago.
     .PARAMETER Vm
         VM object from the Compute list API (name, id, tags, properties.timeCreated).
     .PARAMETER SessionHost
         Matching session host from the host pool, or $null when none is registered.
+    .PARAMETER RegistrationCount
+        How many session hosts claim this VM. More than one is a Skip, because
+        the stale one would make a used desktop look idle.
     .PARAMETER Today
         The run date (UTC). Passed in so the result does not depend on the clock.
     #>
@@ -448,6 +486,7 @@ function Get-AvdReclaimDecision {
     param(
         [Parameter(Mandatory)]$Vm,
         [AllowNull()]$SessionHost,
+        [int]$RegistrationCount = 1,
         [Parameter(Mandatory)][datetime]$Today,
         [Parameter(Mandatory)][ValidateRange(1, 365)][int]$IdleDays,
         [Parameter(Mandatory)][ValidateRange(1, 90)][int]$NoticeDays,
@@ -476,8 +515,12 @@ function Get-AvdReclaimDecision {
         TaggedOn = Get-TagValue -Resource $Vm -Name $tag.TaggedOn
         NotifiedOn = Get-TagValue -Resource $Vm -Name $tag.NotifiedOn
         ExpireOn = Get-TagValue -Resource $Vm -Name $tag.ExpireOn
+        NotifiedUser = Get-TagValue -Resource $Vm -Name $tag.NotifiedUser
+        DecomStartedOn = Get-TagValue -Resource $Vm -Name $tag.DecomStartedOn
+        ExemptUntil = Get-TagValue -Resource $Vm -Name $tag.ExemptUntil
         Escalate = $false
         ClearExemption = $false
+        Review = $false
     }
     $result = {
         param([string]$Action, [string]$Reason)
@@ -490,66 +533,105 @@ function Get-AvdReclaimDecision {
         return & $result 'Skip' 'Not built by this automation (no ManagedBy=AvdProduction tag).'
     }
 
-    $exemptText = Get-TagValue -Resource $Vm -Name $tag.ExemptUntil
-    if ($exemptText) {
-        $exemptUntil = ConvertTo-AvdReclaimDate -Value $exemptText
-        if ($exemptUntil -and $exemptUntil -ge $todayUtc) {
-            return & $result 'Skip' "Exempt until $exemptText."
+    $review = {
+        param([string]$Reason)
+        $decision.Review = $true
+        return & $result 'Skip' $Reason
+    }
+    $flagged = [bool]$decision.TaggedOn
+
+    if ($decision.ExemptUntil) {
+        $exemptUntil = ConvertTo-AvdReclaimDate -Value $decision.ExemptUntil
+        if (-not $exemptUntil) {
+            # Somebody meant to protect this desktop, so it stays protected.
+            return & $review "ReclaimExemptUntil '$($decision.ExemptUntil)' is not a yyyy-MM-dd date. The desktop is treated as exempt; correct or remove the tag."
         }
-        # Expired or unreadable: the exemption no longer protects the host.
+        if ($exemptUntil -ge $todayUtc) {
+            return & $result 'Skip' "Exempt until $($decision.ExemptUntil)."
+        }
         $decision.ClearExemption = $true
+        if ($flagged) {
+            # The flag and its notice are from before or during the exemption.
+            return & $result 'Clear' 'An exemption has just ended; idle tracking starts again with a new notice.'
+        }
+    }
+    if ($RegistrationCount -gt 1) {
+        return & $review "$RegistrationCount session hosts are registered for this VM. Remove the stale one; until then its use cannot be judged."
     }
 
     $taggedOn = ConvertTo-AvdReclaimDate -Value $decision.TaggedOn
     $notifiedOn = ConvertTo-AvdReclaimDate -Value $decision.NotifiedOn
     $expireOn = ConvertTo-AvdReclaimDate -Value $decision.ExpireOn
-    $flagged = [bool]$decision.TaggedOn
 
     $sessions = 0
     [void][int]::TryParse([string](Get-ObjectProperty -InputObject $SessionHost -Path 'properties.sessions'), [ref]$sessions)
     $heartbeat = ConvertTo-AvdUtcDateTime -Value (Get-ObjectProperty -InputObject $SessionHost -Path 'properties.lastHeartBeat')
+    # 0001-01-01 is how a .NET service writes "no value".
+    if ($heartbeat -and $heartbeat.Year -lt 2000) { $heartbeat = $null }
     $created = ConvertTo-AvdUtcDateTime -Value (Get-ObjectProperty -InputObject $Vm -Path 'properties.timeCreated')
-    $lastActivity = if ($sessions -gt 0) { [DateTime]::UtcNow } elseif ($heartbeat) { $heartbeat } else { $created }
+    # The later of the two: a rebuilt VM can still have an old registration.
+    $lastActivity = if ($sessions -gt 0) { [DateTime]::UtcNow }
+        elseif ($heartbeat -and $created -and $created -gt $heartbeat) { $created }
+        elseif ($heartbeat) { $heartbeat }
+        else { $created }
     if ($lastActivity) {
         $decision.LastActivityUtc = $lastActivity.ToString('o')
         $decision.IdleDays = [int][Math]::Floor(($todayUtc - $lastActivity.Date).TotalDays)
     }
 
     if ($flagged) {
-        if (-not $taggedOn) {
-            # A hand-edited or corrupt flag fails safe: clear it, never delete.
-            return & $result 'Clear' "ReclaimTaggedOn '$($decision.TaggedOn)' is not a yyyy-MM-dd date."
-        }
+        # A hand-edited or corrupt flag fails safe: clear it, never delete.
+        if (-not $taggedOn) { return & $result 'Clear' "ReclaimTaggedOn '$($decision.TaggedOn)' is not a yyyy-MM-dd date." }
+        if ($taggedOn -gt $todayUtc) { return & $result 'Clear' "ReclaimTaggedOn '$($decision.TaggedOn)' is in the future." }
         if ($sessions -gt 0 -or ($lastActivity -and $lastActivity -ge $taggedOn)) {
             return & $result 'Clear' 'Used since it was flagged.'
         }
-        if (-not $SessionHost) {
-            # A decommission that stopped after removing the session host must
-            # be able to finish, so only an otherwise-due host continues.
-            if ($notifiedOn -and $todayUtc -gt (@($expireOn, $notifiedOn.AddDays($NoticeDays)) | Where-Object { $_ } | Measure-Object -Maximum).Maximum) {
-                return & $result 'Decommission' 'Notice period over; finishing an earlier decommission (session host already removed).'
-            }
-            return & $result 'Skip' 'No session host is registered for this VM.'
-        }
-        if (-not $notifiedOn) {
-            return & $result 'RetryNotify' 'Flagged, but the notice has not been sent successfully yet.'
-        }
-        # The user always gets the full notice period after the email, even if
-        # ReclaimExpireOn was edited to an earlier date by hand.
+    }
+
+    # The user always gets the full notice period after the email, even if
+    # ReclaimExpireOn was edited to an earlier date by hand. A notice from
+    # before the flag belongs to an earlier flag and does not count.
+    $notified = $flagged -and $notifiedOn -and $notifiedOn -ge $taggedOn
+    $due = $null
+    if ($notified) {
         $due = $notifiedOn.AddDays($NoticeDays)
         if ($expireOn -and $expireOn -gt $due) { $due = $expireOn }
+    }
+
+    if (-not $SessionHost) {
+        # A missing registration usually means something else is wrong: the
+        # wrong pool name, another workload's VM in this resource group, or a
+        # registration removed by hand. Only the marker that the decommission
+        # writes just before it removes the registration shows that this
+        # desktop was already on its way out.
+        if ($due -and $todayUtc -gt $due -and $decision.DecomStartedOn) {
+            return & $result 'Decommission' "Finishing the decommission started on $($decision.DecomStartedOn) (session host already removed)."
+        }
+        $reason = 'No session host is registered for this VM in this host pool.'
+        if ($flagged) { return & $review "$reason It is flagged, but its use cannot be judged." }
+        return & $result 'Skip' $reason
+    }
+    if (-not $heartbeat) {
+        return & $review 'AVD reports no last heartbeat for this desktop, so its use cannot be judged.'
+    }
+
+    if ($flagged) {
+        if ($decision.IdleDays -lt $IdleDays) {
+            return & $result 'Clear' "Used $($decision.IdleDays) day(s) ago, which is within the idle period of $IdleDays days."
+        }
+        if (-not $notified) {
+            return & $result 'RetryNotify' 'Flagged, but no notice has been sent for this flag yet.'
+        }
+        $currentUser = if ($decision.AssignedUser) { $decision.AssignedUser } else { 'none' }
+        if ($decision.NotifiedUser -ine $currentUser) {
+            return & $result 'RetryNotify' "The notice went to '$($decision.NotifiedUser)', but the desktop now belongs to '$currentUser'."
+        }
         if ($todayUtc -gt $due) {
             return & $result 'Decommission' "Not used since $(Format-AvdReclaimDate -Date $lastActivity); notice sent $($decision.NotifiedOn); expired $(Format-AvdReclaimDate -Date $due)."
         }
         return & $result 'None' "Flagged; decommission after $(Format-AvdReclaimDate -Date $due)."
     }
 
-    if (-not $SessionHost) {
-        return & $result 'Skip' 'No session host is registered for this VM.'
-    }
-    if (-not $lastActivity) {
-        return & $result 'Skip' 'No heartbeat and no VM creation time; activity cannot be judged.'
-    }
     if ($decision.IdleDays -ge $IdleDays) {
         $decision.Escalate = ($tagCount + 1) -ge $CamperThreshold
         return & $result 'Flag' "Not used for $($decision.IdleDays) day(s)."
@@ -634,6 +716,7 @@ function Send-AvdReclaimMail {
     $bcc = @($Bcc | Where-Object { $_ -and $_ -notin $to -and $_ -notin $cc } | Sort-Object -Unique)
     if ($to.Count -eq 0) { throw "No recipient for '$Subject'." }
     if (-not $PSCmdlet.ShouldProcess(($to -join '; '), "Send '$Subject'")) { return }
+    if ($script:AvdReadOnly) { throw "Read-only run: refused to send '$Subject'." }
 
     if ($Mode -eq 'Graph') {
         $recipients = { param($list) , @($list | ForEach-Object { @{ emailAddress = @{ address = $_ } } }) }

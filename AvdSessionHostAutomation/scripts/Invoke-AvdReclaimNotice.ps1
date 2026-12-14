@@ -108,6 +108,7 @@ $ErrorActionPreference = 'Stop'
 $Mode = ConvertFrom-AdoMacro $Mode
 if (-not $Mode) { $Mode = 'Report' }
 if ($Mode -inotin @('Report', 'Notify', 'Enforce')) { throw "Mode '$Mode' is not valid. Use Report, Notify, or Enforce." }
+$script:AvdReadOnly = $Mode -eq 'Report' -or [bool]$WhatIfPreference
 $MailMode = ConvertFrom-AdoMacro $MailMode
 if (-not $MailMode) { $MailMode = 'Graph' }
 if ($MailMode -inotin @('Graph', 'Smtp')) { throw "MailMode '$MailMode' is not valid. Use Graph or Smtp." }
@@ -154,6 +155,16 @@ function Add-Result {
     Write-Output ("  {0,-12} {1,-12} {2,-16} {3}" -f $Decision.Action, $Outcome, $Decision.VmName, $Detail)
 }
 
+function Test-ExemptionChanged {
+    # True when the exemption on the VM is no longer the one the plan saw: a
+    # technician can set or renew one while this run is under way, and that
+    # must win.
+    param([Parameter(Mandatory)]$Decision)
+    $live = Invoke-AvdRest -Method GET -Uri "$script:AvdArmUrl$($Decision.VmId)/providers/Microsoft.Resources/tags/default?api-version=2021-04-01" -Resource Arm
+    $holder = [pscustomobject]@{ tags = Get-ObjectProperty -InputObject $live -Path 'properties.tags' }
+    return (Get-TagValue -Resource $holder -Name $tag.ExemptUntil) -ne [string]$Decision.ExemptUntil
+}
+
 $flags = @($hosts | Where-Object Action -EQ 'Flag' | Sort-Object -Property @{ Expression = { [int]$_.IdleDays }; Descending = $true }, VmName)
 $mailQueue = @(@($hosts | Where-Object Action -EQ 'RetryNotify') + @($flags | Select-Object -First $maxNew))
 $deferred = @($flags | Select-Object -Skip $maxNew)
@@ -173,8 +184,16 @@ else {
         }
     }
 
+    # Exemptions set or renewed since the plan, by VM name.
+    $newlyExempt = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
     foreach ($decision in $hosts | Where-Object ClearExemption) {
         try {
+            if (Test-ExemptionChanged -Decision $decision) {
+                [void]$newlyExempt.Add($decision.VmName)
+                Add-Result -Decision $decision -Outcome 'Skipped' -Detail 'The exemption was changed after the plan was made, so it stays.'
+                continue
+            }
             if ($PSCmdlet.ShouldProcess($decision.VmName, 'Remove the expired reclaim exemption')) {
                 Set-AvdResourceTag -ResourceId $decision.VmId -Operation Delete -Tags @{ $tag.ExemptUntil = ''; $tag.ExemptReason = '' } -Confirm:$false
                 Add-Result -Decision $decision -Outcome 'Done' -Detail 'Removed the expired exemption.'
@@ -187,7 +206,7 @@ else {
     foreach ($decision in $hosts | Where-Object Action -EQ 'Clear') {
         try {
             if ($PSCmdlet.ShouldProcess($decision.VmName, 'Clear the reclaim flag')) {
-                Set-AvdResourceTag -ResourceId $decision.VmId -Operation Delete -Tags @{ $tag.TaggedOn = ''; $tag.ExpireOn = ''; $tag.NotifiedOn = '' } -Confirm:$false
+                Set-AvdResourceTag -ResourceId $decision.VmId -Operation Delete -Tags $script:AvdReclaimFlagTag -Confirm:$false
                 Set-AvdResourceTag -ResourceId $decision.VmId -Operation Merge -Tags @{ $tag.LastClearedOn = $todayText } -Confirm:$false
                 Add-Result -Decision $decision -Outcome 'Done' -Detail "Flag cleared ($($decision.Reason)) Lifetime flags: $($decision.TagCount)."
             }
@@ -220,6 +239,12 @@ else {
         $flagCount = if ($isFlag) { [int]$decision.TagCount + 1 } else { [int]$decision.TagCount }
         $escalate = $flagCount -ge $camperThreshold
         try {
+            if ($newlyExempt.Contains($decision.VmName)) { continue }
+            # Once the expired exemption is removed above, none is expected.
+            if (-not $decision.ClearExemption -and (Test-ExemptionChanged -Decision $decision)) {
+                Add-Result -Decision $decision -Outcome 'Skipped' -Detail 'The desktop was exempted after the plan was made.'
+                continue
+            }
             # Work out the recipients before writing anything.
             $upn = [string]$decision.AssignedUser
             $user = $null
@@ -303,7 +328,7 @@ else {
                 $mailArguments.SmtpPassword = $smtpSettings.SmtpPassword
             }
             Send-AvdReclaimMail @mailArguments -Confirm:$false
-            Set-AvdResourceTag -ResourceId $decision.VmId -Operation Merge -Tags @{ $tag.NotifiedOn = $todayText; $tag.ExpireOn = $expireText } -Confirm:$false
+            Set-AvdResourceTag -ResourceId $decision.VmId -Operation Merge -Tags @{ $tag.NotifiedOn = $todayText; $tag.ExpireOn = $expireText; $tag.NotifiedUser = $(if ($upn) { $upn } else { 'none' }) } -Confirm:$false
             $note = if ($escalate) { "Escalated (flag $flagCount). " } else { '' }
             Add-Result -Decision $decision -Outcome 'Done' -Detail "${note}Notified; decommission after $expireText." -To $to -Cc $cc -Escalated $escalate
         }

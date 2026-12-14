@@ -64,7 +64,6 @@ if ((Get-TagValue -Resource $vm -Name 'ManagedBy') -cne 'AvdProduction') {
 }
 $tag = $script:AvdReclaimTag
 $today = [DateTime]::UtcNow.Date
-$flagTags = @{ $tag.TaggedOn = ''; $tag.ExpireOn = ''; $tag.NotifiedOn = '' }
 $wasFlagged = [bool](Get-TagValue -Resource $vm -Name $tag.TaggedOn)
 
 if ($Days -eq 0) {
@@ -94,6 +93,6 @@ if (-not $PSCmdlet.ShouldProcess($VmName, "Exempt from idle reclaim until $until
 }
 Set-AvdResourceTag -ResourceId $vmId -Operation Merge -Tags @{ $tag.ExemptUntil = $until; $tag.ExemptReason = $note } -Confirm:$false
 if ($wasFlagged) {
-    Set-AvdResourceTag -ResourceId $vmId -Operation Delete -Tags $flagTags -Confirm:$false
+    Set-AvdResourceTag -ResourceId $vmId -Operation Delete -Tags $script:AvdReclaimFlagTag -Confirm:$false
 }
 Write-Output "Exempted '$VmName' from idle reclaim until $until$(if ($wasFlagged) { '; its pending decommission was cancelled' })."

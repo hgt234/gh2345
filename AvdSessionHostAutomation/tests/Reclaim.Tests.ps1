@@ -101,6 +101,7 @@ BeforeAll {
 Describe 'Get-AvdReclaimDecision' {
     BeforeAll {
         $script:today = [datetime]'2026-11-20'
+        $script:due = @{ ReclaimTaggedOn = '2026-11-01'; ReclaimNotifiedOn = '2026-11-01'; ReclaimNotifiedUser = 'user1@example.test'; ReclaimExpireOn = '2026-11-08' }
         function Get-Decision($Vm, $SessionHost) {
             Get-AvdReclaimDecision -Vm $Vm -SessionHost $SessionHost -Today $script:today -IdleDays 30 -NoticeDays 7 -CamperThreshold 3
         }
@@ -124,13 +125,20 @@ Describe 'Get-AvdReclaimDecision' {
         (Get-Decision (Get-TestVm) (Get-TestSessionHost -HeartBeat '2026-01-01T00:00:00Z' -Sessions 1)).Action | Should -Be 'None'
     }
 
-    It 'uses the VM creation time when the host never sent a heartbeat' {
+    It 'leaves a host with <Name> heartbeat for a person, flagged or not' -TestCases @(
+        @{ Name = 'no'; Value = $null }, @{ Name = 'an unreadable'; Value = 'n/a' }, @{ Name = 'a zero'; Value = '0001-01-01T00:00:00Z' }
+    ) {
         $sessionHost = Get-TestSessionHost
-        $sessionHost.properties.lastHeartBeat = $null
-        (Get-Decision (Get-TestVm -Created '2026-11-01T00:00:00Z') $sessionHost).Action | Should -Be 'None'
-        $result = Get-Decision (Get-TestVm -Created '2026-09-01T00:00:00Z') $sessionHost
-        $result.Action | Should -Be 'Flag'
-        $result.IdleDays | Should -Be 80
+        $sessionHost.properties.lastHeartBeat = $Value
+        foreach ($tags in @{}, $script:due) {
+            $result = Get-Decision (Get-TestVm -Tags $tags) $sessionHost
+            $result.Action | Should -Be 'Skip'
+            $result.Review | Should -BeTrue
+        }
+    }
+
+    It 'counts a rebuilt VM as new, whatever its old registration says' {
+        (Get-Decision (Get-TestVm -Created '2026-11-19T00:00:00Z') (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z')).Action | Should -Be 'None'
     }
 
     It 'escalates when this flag reaches the camper threshold' {
@@ -144,16 +152,60 @@ Describe 'Get-AvdReclaimDecision' {
         $result.ClearExemption | Should -BeFalse
     }
 
-    It 'marks an expired or unreadable exemption for removal and evaluates the host normally' {
-        foreach ($value in '2026-11-19', 'next month') {
-            $result = Get-Decision (Get-TestVm -Tags @{ ReclaimExemptUntil = $value }) (Get-TestSessionHost -HeartBeat '2026-01-01T00:00:00Z')
-            $result.ClearExemption | Should -BeTrue
-            $result.Action | Should -Be 'Flag'
+    It 'marks an expired exemption for removal and evaluates the host normally' {
+        $result = Get-Decision (Get-TestVm -Tags @{ ReclaimExemptUntil = '2026-11-19' }) (Get-TestSessionHost -HeartBeat '2026-01-01T00:00:00Z')
+        $result.ClearExemption | Should -BeTrue
+        $result.Action | Should -Be 'Flag'
+    }
+
+    It 'keeps protecting a desktop whose exemption date cannot be read' {
+        foreach ($tags in @{}, $script:due) {
+            $all = $tags.Clone(); $all.ReclaimExemptUntil = '31/12/2027'
+            $result = Get-Decision (Get-TestVm -Tags $all) (Get-TestSessionHost -HeartBeat '2026-01-01T00:00:00Z')
+            $result.Action | Should -Be 'Skip'
+            $result.Review | Should -BeTrue
+            $result.ClearExemption | Should -BeFalse
         }
     }
 
+    It 'starts over with a new notice when an exemption ends on a flagged desktop' {
+        $all = $script:due.Clone(); $all.ReclaimExemptUntil = '2026-11-19'
+        (Get-Decision (Get-TestVm -Tags $all) (Get-TestSessionHost -HeartBeat '2026-01-01T00:00:00Z')).Action | Should -Be 'Clear'
+    }
+
+    It 'does not accept a notice from before the flag' {
+        $tags = @{ ReclaimTaggedOn = '2026-11-19'; ReclaimNotifiedOn = '2026-10-01'; ReclaimNotifiedUser = 'user1@example.test'; ReclaimExpireOn = '2026-10-08' }
+        (Get-Decision (Get-TestVm -Tags $tags) (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z')).Action | Should -Be 'RetryNotify'
+    }
+
+    It 'sends a new notice when the desktop has another user than the one notified' {
+        (Get-Decision (Get-TestVm -Tags $script:due) (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z' -User 'user2@example.test')).Action | Should -Be 'RetryNotify'
+        $tags = $script:due.Clone(); $tags.Remove('ReclaimNotifiedUser')
+        (Get-Decision (Get-TestVm -Tags $tags) (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z')).Action | Should -Be 'RetryNotify'
+    }
+
+    It 'clears a flag dated in the future' {
+        $tags = $script:due.Clone(); $tags.ReclaimTaggedOn = '2027-11-01'; $tags.ReclaimNotifiedOn = '2026-11-01'
+        (Get-Decision (Get-TestVm -Tags $tags) (Get-TestSessionHost -HeartBeat '2026-11-19T00:00:00Z')).Action | Should -Be 'Clear'
+    }
+
+    It 'never decommissions a desktop used within the idle period, whatever its tags say' {
+        (Get-Decision (Get-TestVm -Tags $script:due) (Get-TestSessionHost -HeartBeat '2026-10-30T00:00:00Z')).Action | Should -Be 'Clear'
+    }
+
+    It 'leaves a VM with two registrations for a person' {
+        $result = Get-AvdReclaimDecision -Vm (Get-TestVm -Tags $script:due) -SessionHost (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z') -RegistrationCount 2 -Today $script:today -IdleDays 30 -NoticeDays 7 -CamperThreshold 3
+        $result.Action | Should -Be 'Skip'
+        $result.Review | Should -BeTrue
+    }
+
+    It 'keeps tag text from issuing pipeline logging commands' {
+        $vm = Get-TestVm -Tags @{ ReclaimTaggedOn = "##vso[task.setvariable variable=AVD_RECLAIM_MODE]Enforce`n" }
+        (Get-Decision $vm (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z')).Reason | Should -Not -Match '##|\n'
+    }
+
     It 'clears a flag when the host was used on or after the flag date' {
-        $vm = Get-TestVm -Tags @{ ReclaimTaggedOn = '2026-11-15'; ReclaimNotifiedOn = '2026-11-15'; ReclaimExpireOn = '2026-11-22'; ReclaimTagCount = '1' }
+        $vm = Get-TestVm -Tags @{ ReclaimTaggedOn = '2026-11-15'; ReclaimNotifiedOn = '2026-11-15'; ReclaimNotifiedUser = 'user1@example.test'; ReclaimExpireOn = '2026-11-22'; ReclaimTagCount = '1' }
         $result = Get-Decision $vm (Get-TestSessionHost -HeartBeat '2026-11-15T09:00:00Z')
         $result.Action | Should -Be 'Clear'
         $result.TagCount | Should -Be 1
@@ -165,33 +217,36 @@ Describe 'Get-AvdReclaimDecision' {
     }
 
     It 'decommissions only the day after the notice period ends' {
-        $vm = Get-TestVm -Tags @{ ReclaimTaggedOn = '2026-11-12'; ReclaimNotifiedOn = '2026-11-12'; ReclaimExpireOn = '2026-11-19'; ReclaimTagCount = '1' }
+        $vm = Get-TestVm -Tags @{ ReclaimTaggedOn = '2026-11-12'; ReclaimNotifiedOn = '2026-11-12'; ReclaimNotifiedUser = 'user1@example.test'; ReclaimExpireOn = '2026-11-19'; ReclaimTagCount = '1' }
         $sessionHost = Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z'
         (Get-AvdReclaimDecision -Vm $vm -SessionHost $sessionHost -Today ([datetime]'2026-11-19') -IdleDays 30 -NoticeDays 7 -CamperThreshold 3).Action | Should -Be 'None'
         (Get-Decision $vm $sessionHost).Action | Should -Be 'Decommission'
     }
 
     It 'never shortens the notice period when ReclaimExpireOn was edited to an earlier date' {
-        $vm = Get-TestVm -Tags @{ ReclaimTaggedOn = '2026-11-18'; ReclaimNotifiedOn = '2026-11-18'; ReclaimExpireOn = '2026-11-01'; ReclaimTagCount = '1' }
+        $vm = Get-TestVm -Tags @{ ReclaimTaggedOn = '2026-11-18'; ReclaimNotifiedOn = '2026-11-18'; ReclaimNotifiedUser = 'user1@example.test'; ReclaimExpireOn = '2026-11-01'; ReclaimTagCount = '1' }
         (Get-Decision $vm (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z')).Action | Should -Be 'None'
     }
 
     It 'honours a ReclaimExpireOn later than the notice period' {
-        $vm = Get-TestVm -Tags @{ ReclaimTaggedOn = '2026-11-01'; ReclaimNotifiedOn = '2026-11-01'; ReclaimExpireOn = '2026-11-25'; ReclaimTagCount = '1' }
+        $vm = Get-TestVm -Tags @{ ReclaimTaggedOn = '2026-11-01'; ReclaimNotifiedOn = '2026-11-01'; ReclaimNotifiedUser = 'user1@example.test'; ReclaimExpireOn = '2026-11-25'; ReclaimTagCount = '1' }
         (Get-Decision $vm (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z')).Action | Should -Be 'None'
     }
 
     It 'fails safe on a corrupt flag date by clearing it' {
-        $vm = Get-TestVm -Tags @{ ReclaimTaggedOn = '15/11/2026'; ReclaimNotifiedOn = '2026-11-01' }
+        $vm = Get-TestVm -Tags @{ ReclaimTaggedOn = '15/11/2026'; ReclaimNotifiedOn = '2026-11-01'; ReclaimNotifiedUser = 'user1@example.test' }
         (Get-Decision $vm (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z')).Action | Should -Be 'Clear'
     }
 
-    It 'skips an unregistered VM unless it is a due decommission that already removed its session host' {
+    It 'decommissions an unregistered VM only when a decommission had already started on it' {
         (Get-Decision (Get-TestVm) $null).Action | Should -Be 'Skip'
-        $due = Get-TestVm -Tags @{ ReclaimTaggedOn = '2026-11-01'; ReclaimNotifiedOn = '2026-11-01'; ReclaimExpireOn = '2026-11-08' }
-        (Get-Decision $due $null).Action | Should -Be 'Decommission'
-        $notYet = Get-TestVm -Tags @{ ReclaimTaggedOn = '2026-11-18'; ReclaimNotifiedOn = '2026-11-18'; ReclaimExpireOn = '2026-11-25' }
-        (Get-Decision $notYet $null).Action | Should -Be 'Skip'
+        $result = Get-Decision (Get-TestVm -Tags $script:due) $null
+        $result.Action | Should -Be 'Skip'
+        $result.Review | Should -BeTrue
+        $started = $script:due.Clone(); $started.ReclaimDecomStartedOn = '2026-11-19'
+        (Get-Decision (Get-TestVm -Tags $started) $null).Action | Should -Be 'Decommission'
+        $started.ReclaimNotifiedOn = '2026-11-18'
+        (Get-Decision (Get-TestVm -Tags $started) $null).Action | Should -Be 'Skip'
     }
 
     It 'falls back to the RequestedFor tag when the host has no assigned user' {
@@ -298,7 +353,7 @@ Describe 'Reclaim common helpers' {
     It 'deletes tags by sending their live values, and skips tags that are absent' {
         Add-Route GET 'tags/default' -Body (ConvertTo-TestObject @{ properties = @{ tags = @{ reclaimtaggedon = '2026-11-01'; Other = 'x' } } })
         Add-Route PATCH 'tags/default' -Body @{}
-        Set-AvdResourceTag -ResourceId '/r/1' -Operation Delete -Tags @{ ReclaimTaggedOn = ''; ReclaimNotifiedOn = '' }
+        Set-AvdResourceTag -ResourceId '/r/1' -Operation Delete -Tags @{ ReclaimTaggedOn = ''; ReclaimNotifiedOn = ''; ReclaimNotifiedUser = 'user1@example.test' }
         $body = @(Get-Call PATCH)[0].Body | ConvertFrom-Json
         $body.operation | Should -Be 'Delete'
         @($body.properties.tags.PSObject.Properties.Name) | Should -Be @('reclaimtaggedon')
@@ -327,6 +382,16 @@ Describe 'Reclaim common helpers' {
         Send-AvdReclaimMail -Mode Smtp -SmtpServer 'relay.example.test' -From 'n@example.test' -To 'a@example.test' -Subject 's' -HtmlBody 'x' -Confirm:$false
         Should -Invoke Send-AvdSmtpMessage -Times 1 -Exactly -ParameterFilter { $Message.IsBodyHtml -and $Client.Host -eq 'relay.example.test' }
         $global:Reclaimcalls.Count | Should -Be 0
+    }
+
+    It 'refuses every change and every email while the run is read-only' {
+        $script:AvdReadOnly = $true
+        try {
+            foreach ($method in 'POST', 'PUT', 'PATCH', 'DELETE') { { Invoke-AvdRest -Method $method -Uri 'https://x/y' -Resource Arm } | Should -Throw '*Read-only run*' }
+            foreach ($mode in 'Graph', 'Smtp') { { Send-AvdReclaimMail -Mode $mode -SmtpServer 'relay' -From 'a@example.test' -To 'b@example.test' -Subject 's' -HtmlBody 'x' -Confirm:$false } | Should -Throw '*Read-only run*' }
+            $global:Reclaimcalls.Count | Should -Be 0
+        }
+        finally { $script:AvdReadOnly = $false }
     }
 
     It 'treats an unresolved Azure DevOps macro as empty' {
@@ -376,6 +441,22 @@ Describe 'Get-AvdReclaimPlan' {
         $global:Reclaimcalls.Count | Should -Be 3
     }
 
+    It 'stops instead of treating an answer without a list as no session hosts' {
+        ($global:Reclaimroutes | Where-Object Pattern -Match 'sessionHosts').Body = ConvertTo-TestObject @{}
+        { & $script:planScript @script:planArguments } | Should -Throw "*no 'value' list*"
+    }
+
+    It 'flags a duplicate registration and ignores one that belongs to a VM with the same name elsewhere' {
+        $elsewhere = Get-TestSessionHost -Name 'AVD002' -HeartBeat '2026-09-01T00:00:00Z'
+        $elsewhere.properties.resourceId = $elsewhere.properties.resourceId -replace 'rg-hosts', 'rg-elsewhere'
+        $stale = Get-TestSessionHost -Name 'AVD001' -HeartBeat '2026-08-01T00:00:00Z'; $stale.id += '.old'
+        ($global:Reclaimroutes | Where-Object Pattern -Match 'sessionHosts').Body = ConvertTo-TestObject @{ value = @((Get-TestSessionHost -Name 'AVD001'), $stale, $elsewhere) }
+        & $script:planScript @script:planArguments 3>$null | Out-Null
+        $hosts = (Get-Content -LiteralPath $script:planPath -Raw | ConvertFrom-Json).hosts
+        ($hosts | Where-Object VmName -EQ 'AVD001').Reason | Should -Match '2 session hosts are registered'
+        ($hosts | Where-Object VmName -EQ 'AVD002').SessionHostId | Should -BeNullOrEmpty
+    }
+
     It 'refuses a pooled host pool' {
         $global:Reclaimroutes[0].Body = ConvertTo-TestObject @{ properties = @{ hostPoolType = 'Pooled' } }
         { & $script:planScript @script:planArguments } | Should -Throw '*personal host pools*'
@@ -418,12 +499,12 @@ Describe 'Get-AvdReclaimPlan' {
 Describe 'Invoke-AvdReclaimNotice' {
     BeforeAll {
         function Get-PlanHost {
-            param([string]$Name, [string]$Action, [string]$User = 'user1@example.test', [int]$TagCount = 0, [int]$IdleDays = 40, [bool]$ClearExemption = $false)
+            param([string]$Name, [string]$Action, [string]$User = 'user1@example.test', [int]$TagCount = 0, [int]$IdleDays = 40, [bool]$ClearExemption = $false, [string]$ExemptUntil = '2026-11-01')
             [ordered]@{
                 VmName = $Name; VmId = "$script:rg/providers/Microsoft.Compute/virtualMachines/$Name"; Ritm = 'RITM1'
                 AssignedUser = $User; SessionHostId = "$script:poolId/sessionHosts/$Name.example.test"
                 Action = $Action; Reason = 'test'; LastActivityUtc = '2026-10-11T00:00:00.0000000Z'; IdleDays = $IdleDays
-                TagCount = $TagCount; TaggedOn = ''; NotifiedOn = ''; ExpireOn = ''; Escalate = $false; ClearExemption = $ClearExemption
+                TagCount = $TagCount; TaggedOn = ''; NotifiedOn = ''; ExpireOn = ''; Escalate = $false; ClearExemption = $ClearExemption; ExemptUntil = $ExemptUntil
             }
         }
         function Write-TestPlan([object[]]$Hosts) {
@@ -456,7 +537,7 @@ Describe 'Invoke-AvdReclaimNotice' {
             }
             @{ Status = 200; Body = (ConvertTo-TestObject @{ responses = @($answers) }) }
         }
-        Add-Route GET 'tags/default' -Body (ConvertTo-TestObject @{ properties = @{ tags = @{ ReclaimTaggedOn = '2026-11-01'; ReclaimExpireOn = '2026-11-08'; ReclaimNotifiedOn = '2026-11-01'; ReclaimExemptUntil = '2026-11-01'; ReclaimExemptReason = 'r' } } })
+        Add-Route GET 'tags/default' -Body (ConvertTo-TestObject @{ properties = @{ tags = @{ ReclaimTaggedOn = '2026-11-01'; ReclaimExpireOn = '2026-11-08'; ReclaimNotifiedOn = '2026-11-01'; ReclaimNotifiedUser = 'user1@example.test'; ReclaimExemptUntil = '2026-11-01'; ReclaimExemptReason = 'r' } } })
         Add-Route PATCH 'tags/default' -Body @{}
         Add-Route POST 'sendMail$' -Status 202
         $script:noticeArguments = @{
@@ -499,6 +580,7 @@ Describe 'Invoke-AvdReclaimNotice' {
         $last = $mutations[2].Body | ConvertFrom-Json
         $last.properties.tags.ReclaimNotifiedOn | Should -Be '2026-11-20'
         $last.properties.tags.ReclaimExpireOn | Should -Be '2026-11-27'
+        $last.properties.tags.ReclaimNotifiedUser | Should -Be 'user1@example.test'
         $mail = @(Get-SentMail)[0]
         @($mail.toRecipients | ForEach-Object { $_.emailAddress.address }) | Should -Be @('user1@example.test')
         @($mail.ccRecipients | ForEach-Object { $_.emailAddress.address }) | Should -Be @('boss@example.test')
@@ -573,10 +655,19 @@ Describe 'Invoke-AvdReclaimNotice' {
         & $script:noticeScript -PlanPath $plan @script:noticeArguments | Out-Null
         $patches = Get-TagPatch 'AVD001'
         $patches[0].operation | Should -Be 'Delete'
-        @($patches[0].properties.tags.PSObject.Properties.Name | Sort-Object) | Should -Be @('ReclaimExpireOn', 'ReclaimNotifiedOn', 'ReclaimTaggedOn')
+        @($patches[0].properties.tags.PSObject.Properties.Name | Sort-Object) | Should -Be @('ReclaimExpireOn', 'ReclaimNotifiedOn', 'ReclaimNotifiedUser', 'ReclaimTaggedOn')
         $patches[1].operation | Should -Be 'Merge'
         $patches[1].properties.tags.ReclaimLastClearedOn | Should -Be '2026-11-20'
         @(Get-SentMail).Count | Should -Be 0
+    }
+
+    It 'respects an exemption set or renewed after the plan (<Action>)' -TestCases @(
+        @{ Action = 'Flag'; Planned = ''; Expired = $false }, @{ Action = 'RetryNotify'; Planned = ''; Expired = $false }, @{ Action = 'Flag'; Planned = '2026-10-01'; Expired = $true }
+    ) {
+        $plan = Write-TestPlan @(Get-PlanHost 'AVD001' $Action -ExemptUntil $Planned -ClearExemption $Expired)
+        & $script:noticeScript -PlanPath $plan @script:noticeArguments | Out-Null
+        @(Get-MutatingCall).Count | Should -Be 0
+        (Get-Content -LiteralPath $script:noticeArguments.ResultPath -Raw | ConvertFrom-Json).results[0].outcome | Should -Be 'Skipped'
     }
 
     It 'removes an expired exemption' {
@@ -590,7 +681,7 @@ Describe 'Invoke-AvdReclaimNotice' {
 
 Describe 'Remove-AvdReclaimedSessionHost' {
     BeforeAll {
-        $script:dueTags = @{ ReclaimTaggedOn = '2026-11-01'; ReclaimNotifiedOn = '2026-11-01'; ReclaimExpireOn = '2026-11-08'; ReclaimTagCount = '1' }
+        $script:dueTags = @{ ReclaimTaggedOn = '2026-11-01'; ReclaimNotifiedOn = '2026-11-01'; ReclaimNotifiedUser = 'user1@example.test'; ReclaimExpireOn = '2026-11-08'; ReclaimTagCount = '1' }
         function Write-DecomPlan([string[]]$Names = @('AVD001')) {
             $hosts = foreach ($name in $Names) {
                 Get-AvdReclaimDecision -Vm (Get-TestVm -Name $name -Tags $script:dueTags) -SessionHost (Get-TestSessionHost -Name $name -HeartBeat '2026-09-01T00:00:00Z') `
@@ -637,6 +728,8 @@ Describe 'Remove-AvdReclaimedSessionHost' {
             Add-Route GET 'managedDevices\?\$filter=' -Body (ConvertTo-TestObject @{ value = @(@{ id = 'md-1'; deviceName = 'AVD001'; azureADDeviceId = 'dev-1' }, @{ id = 'md-stale'; deviceName = 'AVD001'; azureADDeviceId = 'other' }) })
             Add-Route DELETE 'managedDevices/md-1$' -Status 204
             Add-Route DELETE 'v1\.0/devices/dev-obj$' -Status 204
+            Add-Route GET "subscriptions/$script:sub/providers/Microsoft\.Authorization/locks\?api-version=2020-05-01$" -Body (ConvertTo-TestObject @{ value = @() })
+            Add-Route PATCH 'virtualMachines/AVD001/providers/Microsoft\.Resources/tags/default' -Body @{}
         }
     }
 
@@ -672,6 +765,7 @@ Describe 'Remove-AvdReclaimedSessionHost' {
         ($mutations[0].Body | ConvertFrom-Json).properties.allowNewSession | Should -BeFalse
         # The registration holds the assigned user, so it goes after the
         # access steps and just before the VM.
+        ($mutations[-3].Body | ConvertFrom-Json).properties.tags.ReclaimDecomStartedOn | Should -Be '2026-11-20'
         $mutations[-2].Uri | Should -Match 'sessionHosts/AVD001\.example\.test\?api-version=2024-04-03&force=true$'
         $mutations[-1].Uri | Should -Match 'virtualMachines/AVD001\?api-version'
         $mutations[-1].Method | Should -Be 'DELETE'
@@ -780,11 +874,72 @@ Describe 'Remove-AvdReclaimedSessionHost' {
     }
 
     It 'finishes an earlier partial run whose session host is already gone' {
-        Add-DecomWorld -SessionHost $null
+        $tags = $script:dueTags.Clone(); $tags.ReclaimDecomStartedOn = '2026-11-19'
+        Add-DecomWorld -SessionHost $null -Vm (Get-TestVm -Tags $tags)
         & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments | Out-Null
         (Get-Content -LiteralPath $script:decomArguments.ResultPath -Raw | ConvertFrom-Json).results[0].outcome | Should -Be 'Done' -Because ((Get-Content -LiteralPath $script:decomArguments.ResultPath -Raw | ConvertFrom-Json).results[0].detail)
         @(Get-Call DELETE 'sessionHosts/').Count | Should -Be 0
         @(Get-Call DELETE 'virtualMachines/AVD001\?').Count | Should -Be 1
+    }
+
+    It 'keeps a due VM whose registration is missing for an unknown reason' {
+        Add-DecomWorld -SessionHost $null
+        & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments | Out-Null
+        @(Get-MutatingCall).Count | Should -Be 0
+        (Get-DecomResult).outcome | Should -Be 'Skipped'
+    }
+
+    It 'stops, and allows new sessions again, when <Name> during the drain' -TestCases @(
+        @{ Name = 'the user connects'; Change = { $global:ReclaimhostNow.properties.sessions = 1 } }
+        @{ Name = 'the VM is started'; Change = { $global:ReclaimtestVm.properties.instanceView.statuses[1].code = 'PowerState/running' } }
+    ) {
+        Add-DecomWorld
+        $global:ReclaimhostNow = Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z'
+        $global:ReclaimdrainEvent = $Change
+        ($global:Reclaimroutes | Where-Object { $_.Method -eq 'GET' -and $_.Pattern -match '^sessionHosts/AVD001' }).Respond = { @{ Status = 200; Body = $global:ReclaimhostNow } }
+        ($global:Reclaimroutes | Where-Object { $_.Method -eq 'PATCH' -and $_.Pattern -match '^sessionHosts/AVD001' }).Respond = { & $global:ReclaimdrainEvent; @{ Status = 200; Body = @{} } }
+        & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments | Out-Null
+        (Get-DecomResult).outcome | Should -Be 'Skipped'
+        @(Get-Call DELETE).Count | Should -Be 0
+        @(Get-Call PATCH 'sessionHosts/' | ForEach-Object { ($_.Body | ConvertFrom-Json).properties.allowNewSession }) | Should -Be @($false, $true)
+    }
+
+    It 'allows new sessions again when a step fails before the session host is removed' {
+        Add-DecomWorld
+        $global:Reclaimroutes | Where-Object Pattern -Match 'members' | ForEach-Object { $_.Status = 403 }
+        & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments 3>$null | Out-Null
+        @(Get-Call PATCH 'sessionHosts/' | ForEach-Object { ($_.Body | ConvertFrom-Json).properties.allowNewSession })[-1] | Should -BeTrue
+        (Get-DecomResult).detail | Should -Match 'Already done: RemoveVmRoleAssignments'
+    }
+
+    It 'leaves a desktop alone when <Name> is locked' -TestCases @(
+        @{ Name = 'the VM'; Scope = '/resourceGroups/rg-hosts/providers/Microsoft.Compute/virtualMachines/avd001'; Outcome = 'Skipped' }
+        @{ Name = 'its resource group'; Scope = '/resourcegroups/RG-HOSTS'; Outcome = 'Skipped' }
+        @{ Name = 'the subscription'; Scope = ''; Outcome = 'Skipped' }
+        @{ Name = 'only another VM with a longer name'; Scope = '/resourceGroups/rg-hosts/providers/Microsoft.Compute/virtualMachines/AVD0011'; Outcome = 'Done' }
+    ) {
+        Add-DecomWorld
+        ($global:Reclaimroutes | Where-Object Pattern -Match 'locks').Body = ConvertTo-TestObject @{ value = @(@{ id = "/subscriptions/$script:sub$Scope/providers/Microsoft.Authorization/locks/keep" }) }
+        & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments | Out-Null
+        (Get-DecomResult).outcome | Should -Be $Outcome
+        if ($Outcome -eq 'Skipped') { @(Get-MutatingCall).Count | Should -Be 0 }
+    }
+
+    It 'deletes no device record when several devices share the name' {
+        Add-DecomWorld
+        ($global:Reclaimroutes | Where-Object Pattern -EQ 'v1\.0/devices\?\$filter=').Body = ConvertTo-TestObject @{ value = @(
+            @{ id = 'dev-obj'; deviceId = 'dev-1'; displayName = 'AVD001'; trustType = 'AzureAd' }, @{ id = 'laptop'; deviceId = 'dev-2'; displayName = 'AVD001'; trustType = 'AzureAd' }) }
+        & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments 3>$null | Out-Null
+        @(Get-Call DELETE '(devices|managedDevices)/').Count | Should -Be 0
+        (Get-DecomResult).outcome | Should -Be 'Done'
+    }
+
+    It 'refuses a plan for a future date unless the plan is marked as simulated' {
+        $path = Write-DecomPlan
+        $plan = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json; $plan.asOfDate = '2999-01-01'
+        $plan | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path
+        { & $script:decomScript -PlanPath $path @script:decomArguments } | Should -Throw '*in the future*'
+        $global:Reclaimcalls.Count | Should -Be 0
     }
 
     It 'counts already-deleted records (404) as done' {
@@ -913,7 +1068,7 @@ Describe 'Set-AvdReclaimExemption' {
     BeforeEach {
         Initialize-World
         $script:exemptArguments = @{ SubscriptionId = $script:sub; SessionHostResourceGroupName = 'rg-hosts'; VmName = 'AVD001'; Reason = 'On leave until March'; Ticket = 'INC0012345'; RequestedBy = 'tech@example.test'; Confirm = $false }
-        Add-Route GET 'tags/default' -Body (ConvertTo-TestObject @{ properties = @{ tags = @{ ReclaimTaggedOn = '2026-11-01'; ReclaimNotifiedOn = '2026-11-01'; ReclaimExpireOn = '2026-11-08'; ReclaimExemptUntil = '2026-12-01'; ReclaimExemptReason = 'x' } } })
+        Add-Route GET 'tags/default' -Body (ConvertTo-TestObject @{ properties = @{ tags = @{ ReclaimTaggedOn = '2026-11-01'; ReclaimNotifiedOn = '2026-11-01'; ReclaimNotifiedUser = 'user1@example.test'; ReclaimExpireOn = '2026-11-08'; ReclaimExemptUntil = '2026-12-01'; ReclaimExemptReason = 'x' } } })
         Add-Route PATCH 'tags/default' -Body @{}
     }
 
@@ -925,7 +1080,7 @@ Describe 'Set-AvdReclaimExemption' {
         $patches[0].properties.tags.ReclaimExemptUntil | Should -Be ([DateTime]::UtcNow.Date.AddDays(30).ToString('yyyy-MM-dd'))
         $patches[0].properties.tags.ReclaimExemptReason | Should -Match '^INC0012345; tech@example\.test; \d{4}-\d{2}-\d{2}; On leave until March$'
         $patches[1].operation | Should -Be 'Delete'
-        @($patches[1].properties.tags.PSObject.Properties.Name | Sort-Object) | Should -Be @('ReclaimExpireOn', 'ReclaimNotifiedOn', 'ReclaimTaggedOn')
+        @($patches[1].properties.tags.PSObject.Properties.Name | Sort-Object) | Should -Be @('ReclaimExpireOn', 'ReclaimNotifiedOn', 'ReclaimNotifiedUser', 'ReclaimTaggedOn')
     }
 
     It 'ends an exemption with 0 days' {
