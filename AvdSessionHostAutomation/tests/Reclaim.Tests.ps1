@@ -397,8 +397,10 @@ Describe 'Get-AvdReclaimPlan' {
         ($plan.hosts | Where-Object VmName -EQ 'AVD001').Action | Should -Be 'Flag'
     }
 
-    It 'ignores an empty or undefined override' {
-        & $script:planScript @script:planArguments -AsOfDateOverride '$(asOfDate)' | Out-Null
+    It 'uses the real date when the override is <Value>' -TestCases @(
+        @{ Value = '$(asOfDate)' }, @{ Value = 'none' }, @{ Value = ' None ' }, @{ Value = '' }, @{ Value = ' ' }
+    ) {
+        & $script:planScript @script:planArguments -AsOfDateOverride $Value | Out-Null
         (Get-Content -LiteralPath $script:planPath -Raw | ConvertFrom-Json).simulatedDate | Should -BeFalse
     }
 
@@ -1047,7 +1049,7 @@ Describe 'Reclaim pipelines' {
     }
 
     It 'passes the simulated date only through the guarded plan step' {
-        $script:reclaimYaml | Should -Match "(?m)^  - name: asOfDate\r?\n(    .*\r?\n)*?    default: ''"
+        $script:reclaimYaml | Should -Match "(?m)^  - name: asOfDate\r?\n(    .*\r?\n)*?    default: none\r?$"
         $script:reclaimYaml | Should -Match ([regex]::Escape('AS_OF_DATE: ${{ parameters.asOfDate }}'))
         $script:reclaimYaml | Should -Match ([regex]::Escape('ALLOW_DATE_OVERRIDE: $(AVD_RECLAIM_ALLOW_DATE_OVERRIDE)'))
         $script:reclaimYaml | Should -Match ([regex]::Escape('-AllowDateOverride $env:ALLOW_DATE_OVERRIDE'))

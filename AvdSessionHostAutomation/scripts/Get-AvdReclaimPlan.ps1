@@ -50,7 +50,8 @@
 
 .PARAMETER AsOfDateOverride
     A yyyy-MM-dd run date from the pipeline's asOfDate parameter, used to
-    rehearse the lifecycle with a simulated "today". Honoured only when
+    rehearse the lifecycle with a simulated "today". Empty or 'none' means
+    the real date. Honoured only when
     AllowDateOverride is 'true' (AVD_RECLAIM_ALLOW_DATE_OVERRIDE, set in a lab
     workload group only); otherwise a non-empty value stops the run. A
     simulated future date shortens notice periods, so production must never
@@ -107,6 +108,8 @@ $settings = [ordered]@{
 }
 $today = if ($AsOfDate) { [datetime]::SpecifyKind(([datetime]$AsOfDate).Date, [DateTimeKind]::Utc) } else { [DateTime]::UtcNow.Date }
 $override = ConvertFrom-AdoMacro $AsOfDateOverride
+# The pipeline parameter's default. Like an empty value, it means today.
+if ($override -ieq 'none') { $override = '' }
 if ($override) {
     if ((ConvertFrom-AdoMacro $AllowDateOverride) -ine 'true') {
         throw "A simulated run date ('$override') was given, but this workload does not allow it (AVD_RECLAIM_ALLOW_DATE_OVERRIDE is not 'true'). Date overrides are for lab rehearsals only."
