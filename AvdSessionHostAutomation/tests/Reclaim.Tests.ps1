@@ -599,8 +599,9 @@ Describe 'Remove-AvdReclaimedSessionHost' {
                settings = @{ idleDays = 30; noticeDays = 7; camperThreshold = 3 }; hosts = @($hosts) } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path
             return $path
         }
+        function Get-DecomResult { (Get-Content -LiteralPath $script:decomArguments.ResultPath -Raw | ConvertFrom-Json).results[0] }
         function Add-DecomWorld {
-            param($Vm = (Get-TestVm -Tags $script:dueTags), $SessionHost = (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z'), [object[]]$OtherVms = @())
+            param($Vm = (Get-TestVm -Tags $script:dueTags), $SessionHost = (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z'), [object[]]$OtherVms = @(), [object[]]$OtherSessionHosts = @())
             $global:ReclaimvmDeleted = $false
             $global:ReclaimtestVm = $Vm
             Add-Route GET 'virtualMachines/AVD001\?api-version=2024-07-01&\$expand=instanceView$' -Body $Vm
@@ -610,6 +611,15 @@ Describe 'Remove-AvdReclaimedSessionHost' {
             Add-Route PATCH 'sessionHosts/AVD001\.example\.test\?api-version=2024-04-03$' -Body @{}
             Add-Route DELETE 'sessionHosts/AVD001\.example\.test\?api-version=2024-04-03&force=true$' -Body @{}
             Add-Route GET 'graph\.microsoft\.com/v1\.0/users/user1%40example\.test\?\$select=id$' -Body (ConvertTo-TestObject @{ id = 'u1' })
+            # Assignments come from every personal pool in the subscription.
+            # The pooled pool has no session-host route, so reading it fails.
+            Add-Route GET "subscriptions/$script:sub/providers/Microsoft\.DesktopVirtualization/hostPools\?api-version=2024-04-03$" -Body (ConvertTo-TestObject @{ value = @(
+                @{ id = $script:poolId; name = 'vdpool-test'; properties = @{ hostPoolType = 'Personal' } },
+                @{ id = ($script:poolId -replace 'vdpool-test', 'vdpool-other'); name = 'vdpool-other'; properties = @{ hostPoolType = 'Personal' } },
+                @{ id = ($script:poolId -replace 'vdpool-test', 'vdpool-shared'); name = 'vdpool-shared'; properties = @{ hostPoolType = 'Pooled' } }
+            ) })
+            Add-Route GET 'hostPools/vdpool-test/sessionHosts\?api-version=2024-04-03$' -Body (ConvertTo-TestObject @{ value = @(@($SessionHost) | Where-Object { $_ }) })
+            Add-Route GET 'hostPools/vdpool-other/sessionHosts\?api-version=2024-04-03$' -Body (ConvertTo-TestObject @{ value = @($OtherSessionHosts) })
             Add-Route GET '/resources\?\$filter=' -Body (ConvertTo-TestObject @{ value = @(@{ id = $Vm.id; type = 'Microsoft.Compute/virtualMachines'; tags = @{ ManagedBy = 'AvdProduction' } }) + @($OtherVms) })
             Add-Route GET 'virtualMachines/AVD001/providers/Microsoft\.Authorization/roleAssignments' -Body (ConvertTo-TestObject @{ value = @(
                 @{ id = "$($Vm.id)/providers/Microsoft.Authorization/roleAssignments/ra1"; name = 'ra1'; properties = @{ scope = $Vm.id; roleDefinitionId = '/subscriptions/x/providers/Microsoft.Authorization/roleDefinitions/fb879df8-f326-4884-b1cf-06f3ad86be52' } },
@@ -647,6 +657,7 @@ Describe 'Remove-AvdReclaimedSessionHost' {
         & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments -WhatIf | Out-Null
         @(Get-MutatingCall).Count | Should -Be 0
         @(Get-Call GET 'instanceView').Count | Should -Be 1
+        (Get-DecomResult).detail | Should -Match 'User access of user1@example\.test would be removed'
     }
 
     It 'runs every step and deletes the VM last' {
@@ -657,7 +668,9 @@ Describe 'Remove-AvdReclaimedSessionHost' {
         $mutations = @(Get-MutatingCall)
         $mutations[0].Method | Should -Be 'PATCH'
         ($mutations[0].Body | ConvertFrom-Json).properties.allowNewSession | Should -BeFalse
-        $mutations[1].Uri | Should -Match 'sessionHosts/AVD001\.example\.test\?api-version=2024-04-03&force=true$'
+        # The registration holds the assigned user, so it goes after the
+        # access steps and just before the VM.
+        $mutations[-2].Uri | Should -Match 'sessionHosts/AVD001\.example\.test\?api-version=2024-04-03&force=true$'
         $mutations[-1].Uri | Should -Match 'virtualMachines/AVD001\?api-version'
         $mutations[-1].Method | Should -Be 'DELETE'
         # Only VM User Login at the VM's own scope; Contributor-style and inherited grants stay.
@@ -667,12 +680,61 @@ Describe 'Remove-AvdReclaimedSessionHost' {
         @(Get-Call DELETE 'v1\.0/devices/').Count | Should -Be 1
     }
 
-    It 'keeps the access group and desktop role when the user has another desktop' {
-        Add-DecomWorld -OtherVms @(@{ id = "$script:rg/providers/Microsoft.Compute/virtualMachines/AVD777"; type = 'Microsoft.Compute/virtualMachines'; tags = @{ ManagedBy = 'AvdProduction' } })
-        & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments | Out-Null
-        @(Get-Call DELETE 'members/').Count | Should -Be 0
-        @(Get-Call DELETE 'roleAssignments/ra4').Count | Should -Be 0
-        @(Get-Call DELETE 'virtualMachines/AVD001\?').Count | Should -Be 1
+    Context 'Whose access is removed' {
+        BeforeAll {
+            function Assert-AccessKept {
+                @(Get-Call DELETE 'members/').Count | Should -Be 0
+                @(Get-Call DELETE 'roleAssignments/ra4').Count | Should -Be 0
+                @(Get-Call DELETE 'virtualMachines/AVD001\?').Count | Should -Be 1
+            }
+            function Get-TaggedVm([string]$Name) {
+                @{ id = "$script:rg/providers/Microsoft.Compute/virtualMachines/$Name"; type = 'Microsoft.Compute/virtualMachines'; tags = @{ ManagedBy = 'AvdProduction' } }
+            }
+        }
+
+        It 'keeps access when AVD has another desktop assigned to the user, although no tag says so' {
+            Add-DecomWorld -OtherSessionHosts @(Get-TestSessionHost -Name 'AVD777' -User 'USER1@example.test')
+            & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments | Out-Null
+            Assert-AccessKept
+            ((Get-DecomResult).steps | Where-Object step -EQ 'RemoveUserAccess').detail | Should -Match 'AVD777 in vdpool-other, assigned in AVD'
+        }
+
+        It 'ignores a RequestedFor tag on a desktop that AVD has assigned to somebody else' {
+            Add-DecomWorld -OtherVms @(Get-TaggedVm 'AVD777') -OtherSessionHosts @(Get-TestSessionHost -Name 'AVD777' -User 'user2@example.test')
+            & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments | Out-Null
+            @(Get-Call DELETE 'members/u1/').Count | Should -Be 1
+            @(Get-Call DELETE 'roleAssignments/ra4').Count | Should -Be 1
+        }
+
+        It 'keeps access while a desktop requested for the user has no assigned user yet' {
+            Add-DecomWorld -OtherVms @(Get-TaggedVm 'AVD777')
+            & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments | Out-Null
+            Assert-AccessKept
+        }
+
+        It 'removes the access of the user AVD assigned when the RequestedFor tag names somebody else' {
+            $tags = $script:dueTags.Clone(); $tags.RequestedFor = 'wrong@example.test'
+            Add-DecomWorld -Vm (Get-TestVm -Tags $tags)
+            & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments | Out-Null
+            @(Get-Call DELETE 'members/u1/').Count | Should -Be 1
+            @(Get-Call GET 'wrong%40example').Count | Should -Be 0
+            ((Get-DecomResult).steps | Where-Object step -EQ 'CheckRequestedForTag').outcome | Should -Be 'Warning'
+        }
+
+        It 'removes nobody''s access when only the tag names a user' {
+            Add-DecomWorld -SessionHost (Get-TestSessionHost -HeartBeat '2026-09-01T00:00:00Z' -User '')
+            & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments 3>$null | Out-Null
+            Assert-AccessKept
+            ((Get-DecomResult).steps | Where-Object step -EQ 'RemoveUserAccess').outcome | Should -Be 'Warning'
+        }
+
+        It 'changes nothing when the assignments cannot be read' {
+            Add-DecomWorld
+            $global:Reclaimroutes | Where-Object { $_.Pattern -match 'vdpool-other/sessionHosts' } | ForEach-Object { $_.Status = 403 }
+            & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments 3>$null | Out-Null
+            @(Get-MutatingCall).Count | Should -Be 0
+            (Get-DecomResult).outcome | Should -Be 'Failed'
+        }
     }
 
     It 'skips a running VM' {
@@ -701,6 +763,8 @@ Describe 'Remove-AvdReclaimedSessionHost' {
         $global:Reclaimroutes | Where-Object Pattern -Match 'members' | ForEach-Object { $_.Status = 403 }
         & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments 3>$null | Out-Null
         @(Get-Call DELETE 'virtualMachines/AVD001\?').Count | Should -Be 0
+        # Still registered, so the retry still knows the assigned user.
+        @(Get-Call DELETE 'sessionHosts/').Count | Should -Be 0
         (Get-Content -LiteralPath $script:decomArguments.ResultPath -Raw | ConvertFrom-Json).results[0].outcome | Should -Be 'Failed' -Because ((Get-Content -LiteralPath $script:decomArguments.ResultPath -Raw | ConvertFrom-Json).results[0].detail)
     }
 
@@ -807,6 +871,17 @@ Describe 'Remove-AvdReclaimedSessionHost' {
             $script:decomArguments.ServiceNowInstanceUrl = '$(SN_INSTANCE_URL)'
             { & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments } | Should -Throw '*AVD_RECLAIM_SERVICENOW_ENABLED*'
             @(Get-MutatingCall).Count | Should -Be 0
+        }
+
+        It 'does not block <Mode> mode when the switch is on but ServiceNow is not configured' -TestCases @(
+            @{ Mode = 'Report' }, @{ Mode = 'Notify' }
+        ) {
+            $script:decomArguments.ServiceNowInstanceUrl = '$(SN_INSTANCE_URL)'
+            $script:decomArguments.Mode = $Mode
+            & $script:decomScript -PlanPath (Write-DecomPlan) @script:decomArguments -WarningVariable warnings 3>$null | Out-Null
+            "$warnings" | Should -Match 'Enforce mode would stop here'
+            (Get-DecomResult).outcome | Should -Be 'WouldDo'
+            $global:ReclaimsnCalls.Count | Should -Be 0
         }
 
         It 'retires the CMDB CI before deleting the VM and notes the RITM after' {

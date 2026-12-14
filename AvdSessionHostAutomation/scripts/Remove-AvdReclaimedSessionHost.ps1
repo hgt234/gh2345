@@ -16,18 +16,22 @@
     run sees it as still due, and the remaining steps run again. Every step is
     idempotent; a 404 counts as already done.
       1. Drain the session host (allowNewSession=false).
-      2. Remove the session host from the host pool.
-      3. Remove the VM-scoped role assignments this automation granted
+      2. Remove the VM-scoped role assignments this automation granted
          (Virtual Machine User Login to the user, the self-deallocate role to
          the VM's identity). Non-fatal: a missing delete permission leaves an
          orphaned assignment, reported as a warning.
-      4. When the user has no other desktop built by this automation in the
-         subscription: remove their Desktop Virtualization User grant on the
-         application group (Direct mode, non-fatal), and their membership of
-         the workload access group (fatal, since it grants access).
-      5. Delete the Intune managed device, matched to the Entra device ID.
-      6. Delete the Entra device.
-      7. Retire the ServiceNow CMDB CI (when ServiceNow is configured).
+      3. When the user AVD has assigned to the host has no other desktop in
+         the subscription: remove their Desktop Virtualization User grant on
+         the application group (Direct mode, non-fatal), and their membership
+         of the workload access group (fatal, since it grants access). Other
+         desktops are found from the assignments in every personal host pool,
+         not from tags. With no assigned user in AVD, no access is removed.
+      4. Delete the Intune managed device, matched to the Entra device ID.
+      5. Delete the Entra device.
+      6. Retire the ServiceNow CMDB CI (only when ServiceNowEnabled is true).
+      7. Remove the session host from the host pool. This comes after step 3
+         because the registration holds the assigned user, which a retry
+         still needs.
       8. Delete the VM. The build sets deleteOption=Delete on the OS disk and
          NIC, so Azure removes them with the VM. A disk or NIC without that
          option is deleted explicitly after the VM is gone.
@@ -37,7 +41,8 @@
     the cap wait for the next run. This is a circuit breaker: a fault in the
     usage signal cannot delete the whole estate in one run.
 
-    With -WhatIf every read and re-check runs and nothing is changed.
+    With -WhatIf every read and re-check runs, the result says whose access
+    would be removed or why it would stay, and nothing is changed.
 
 .PARAMETER PlanPath
     Plan JSON from Get-AvdReclaimPlan.ps1.
@@ -96,6 +101,7 @@
     ./Remove-AvdReclaimedSessionHost.ps1 -PlanPath ./reclaim-plan.json -Mode Enforce -DesktopAppGroupName vdag-prod -AccessGroupId $groupId -WhatIf
 
 .NOTES
+    Host Pools - List: https://learn.microsoft.com/rest/api/desktopvirtualization/host-pools/list
     Session Hosts - Delete: https://learn.microsoft.com/rest/api/desktopvirtualization/session-hosts/delete
     Delete a VM and its resources: https://learn.microsoft.com/azure/virtual-machines/delete
     Delete device: https://learn.microsoft.com/graph/api/device-delete
@@ -158,7 +164,11 @@ if ($capText -and (-not [int]::TryParse($capText, [ref]$maxDecom) -or $maxDecom 
 $ServiceNowInstanceUrl = (ConvertFrom-AdoMacro $ServiceNowInstanceUrl).TrimEnd('/')
 $serviceNowOn = (ConvertFrom-AdoMacro $ServiceNowEnabled) -ieq 'true'
 if ($serviceNowOn -and -not $ServiceNowInstanceUrl) {
-    throw 'ServiceNow retirement is turned on (AVD_RECLAIM_SERVICENOW_ENABLED is true), but no ServiceNow instance is configured. Run the pipeline with serviceNowEnabled so the avd-prod-servicenow group is loaded, or turn the switch off.'
+    $serviceNowProblem = 'ServiceNow retirement is turned on (AVD_RECLAIM_SERVICENOW_ENABLED is true), but no ServiceNow instance is configured. Run the pipeline with serviceNowEnabled so the avd-prod-servicenow group is loaded, or turn the switch off.'
+    # Report and Notify never call ServiceNow, so they only warn. Enforce
+    # stops before it touches any host.
+    if ($Mode -eq 'Enforce') { throw $serviceNowProblem }
+    Write-Warning "$serviceNowProblem Enforce mode would stop here."
 }
 $serviceNowSkipReason = if (-not $serviceNowOn) { 'ServiceNow retirement is turned off (AVD_RECLAIM_SERVICENOW_ENABLED is not true).' } else { '' }
 $CmdbTable = ConvertFrom-AdoMacro $CmdbTable
@@ -201,19 +211,63 @@ function Add-HostResult {
     Write-Output ("  {0,-12} {1,-16} {2}" -f $Outcome, $Decision.VmName, $Detail)
 }
 
-function Test-OtherDesktop {
-    # True when the user has another VM built by this automation anywhere in
-    # the subscription (any workload). Access shared across workloads must
-    # survive the decommission of one desktop.
-    param([Parameter(Mandatory)][string]$Upn, [Parameter(Mandatory)][string]$VmId)
+# Session hosts and VMs this run has already removed. The assignment list below
+# is read once, so without this two desktops of one user, both removed in this
+# run, would each keep the other's access alive.
+$removedIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$assignmentCache = @{ Loaded = $false; Items = @() }
+
+function Get-DesktopAssignment {
+    # Every session host of every personal host pool in the subscription, with
+    # the user AVD has assigned to it. Read once per run, on first use: one
+    # call for the pools and one per personal pool.
+    if (-not $assignmentCache.Loaded) {
+        $pools = @(Get-AvdPagedValue -Resource Arm -Uri "$arm/subscriptions/$subscriptionId/providers/Microsoft.DesktopVirtualization/hostPools?api-version=2024-04-03" |
+            Where-Object { [string](Get-ObjectProperty -InputObject $_ -Path 'properties.hostPoolType') -ieq 'Personal' })
+        $assignmentCache.Items = @(foreach ($pool in $pools) {
+            foreach ($item in @(Get-AvdPagedValue -Resource Arm -Uri "$arm$([string]$pool.id)/sessionHosts?api-version=2024-04-03")) {
+                [pscustomobject]@{
+                    SessionHostId = [string]$item.id
+                    VmId = [string](Get-ObjectProperty -InputObject $item -Path 'properties.resourceId')
+                    VmName = Get-AvdSessionHostLeafName -Name ([string]$item.name)
+                    Pool = [string]$pool.name
+                    User = [string](Get-ObjectProperty -InputObject $item -Path 'properties.assignedUser')
+                }
+            }
+        })
+        $assignmentCache.Loaded = $true
+    }
+    return $assignmentCache.Items
+}
+
+function Get-OtherDesktop {
+    # Describes another desktop the user still has, or returns ''. Access that
+    # is shared across workloads must survive the removal of one desktop.
+    #
+    # The assignment in AVD decides, because that is what gives the user the
+    # desktop; a RequestedFor tag can be wrong or out of date. The tag is used
+    # for one case only: a VM with no assigned user yet. The build adds the
+    # user to the access group before it assigns the desktop, so a desktop
+    # still being built shows up in the tag alone.
+    param([Parameter(Mandatory)][string]$Upn, [Parameter(Mandatory)][string]$VmId, [string]$SessionHostId)
+    $assignments = @(Get-DesktopAssignment)
+    $other = $assignments | Where-Object {
+        $_.User -ieq $Upn -and $_.VmId -ine $VmId -and $_.SessionHostId -ine $SessionHostId -and
+        -not $removedIds.Contains($_.SessionHostId)
+    } | Select-Object -First 1
+    if ($other) { return "$($other.VmName) in $($other.Pool), assigned in AVD" }
+
+    $assignedVmIds = @($assignments | Where-Object User | ForEach-Object VmId)
     $filter = [Uri]::EscapeDataString("tagName eq 'RequestedFor' and tagValue eq '$($Upn.Replace("'", "''"))'")
-    $resources = Get-AvdPagedValue -Resource Arm -Uri "$arm/subscriptions/$subscriptionId/resources?`$filter=$filter&api-version=2021-04-01"
-    $others = @($resources | Where-Object {
+    $building = Get-AvdPagedValue -Resource Arm -Uri "$arm/subscriptions/$subscriptionId/resources?`$filter=$filter&api-version=2021-04-01" | Where-Object {
         [string]$_.type -ieq 'Microsoft.Compute/virtualMachines' -and
         [string]$_.id -ine $VmId -and
+        -not $removedIds.Contains([string]$_.id) -and
+        $assignedVmIds -inotcontains [string]$_.id -and
         (Get-TagValue -Resource $_ -Name 'ManagedBy') -ceq 'AvdProduction'
-    })
-    return $others.Count -gt 0
+    } | Select-Object -First 1
+    if ($building) { return "$(([string]$building.id -split '/')[-1]), requested for the user and not assigned yet" }
+    return ''
 }
 
 function Remove-ScopedRoleAssignment {
@@ -275,32 +329,43 @@ foreach ($decision in $selected) {
             continue
         }
 
-        if (-not $PSCmdlet.ShouldProcess($vmName, 'Decommission: remove the session host, access, device records, CMDB CI, and delete the VM, OS disk, and NIC')) {
-            Add-HostResult -Decision $decision -Outcome 'WouldDo' -Detail "Would decommission. $($fresh.Reason)"
-            continue
-        }
-
-        $upn = [string]$fresh.AssignedUser
+        # --- Whose access goes, decided before anything changes ------------
+        # Only the user AVD has assigned counts. The RequestedFor tag never
+        # decides whose access is removed.
+        $upn = ([string](Get-ObjectProperty -InputObject $sessionHost -Path 'properties.assignedUser')).ToLowerInvariant()
+        $requestedFor = (Get-TagValue -Resource $vm -Name 'RequestedFor').ToLowerInvariant()
         $userId = ''
-        $hasOtherDesktop = $true
+        $keepAccess = ''
+        $keepOutcome = 'Skipped'
         if ($upn) {
             $user = Invoke-AvdRest -Method GET -Uri "$graph/users/$([Uri]::EscapeDataString($upn))?`$select=id" -Resource Graph -AllowNotFound
             $userId = [string](Get-ObjectProperty -InputObject $user -Path 'id')
-            $hasOtherDesktop = Test-OtherDesktop -Upn $upn -VmId $vmId
+            $otherDesktop = Get-OtherDesktop -Upn $upn -VmId $vmId -SessionHostId ([string]$sessionHost.id)
+            if ($otherDesktop) { $keepAccess = "$upn has another desktop: $otherDesktop." }
+            elseif (-not $userId) { $keepAccess = "$upn no longer exists in Entra." }
+        }
+        elseif ($requestedFor) {
+            $keepOutcome = 'Warning'
+            $keepAccess = "AVD has no assigned user for this desktop. The RequestedFor tag names $requestedFor, but a tag does not prove who used it; check that user's access by hand."
+        }
+        else { $keepAccess = 'No assigned user.' }
+        $accessPlan = if ($keepAccess) { "User access stays: $keepAccess" } else { "User access of $upn would be removed." }
+
+        if (-not $PSCmdlet.ShouldProcess($vmName, 'Decommission: remove access, device records, CMDB CI, and the session host, and delete the VM, OS disk, and NIC')) {
+            Add-HostResult -Decision $decision -Outcome 'WouldDo' -Detail "Would decommission. $($fresh.Reason) $accessPlan"
+            continue
+        }
+        if ($upn -and $requestedFor -and $upn -ne $requestedFor) {
+            Add-Step 'CheckRequestedForTag' 'Warning' "The RequestedFor tag names $requestedFor, but AVD has the desktop assigned to $upn. The AVD assignment was used."
         }
 
-        # --- 1-2. Session host --------------------------------------------
+        # --- 1. Drain -------------------------------------------------------
         if ($sessionHost) {
             [void](Invoke-AvdRest -Method PATCH -Uri "$arm$([string]$sessionHost.id)?api-version=2024-04-03" -Resource Arm -Body @{ properties = @{ allowNewSession = $false } } -AllowNotFound)
             Add-Step 'Drain' 'Done'
-            # force=true only matters if a session appeared; the VM is
-            # stopped, so none can be active.
-            [void](Invoke-AvdRest -Method DELETE -Uri "$arm$([string]$sessionHost.id)?api-version=2024-04-03&force=true" -Resource Arm -AllowNotFound)
-            Add-Step 'RemoveSessionHost' 'Done'
         }
-        else { Add-Step 'RemoveSessionHost' 'AlreadyDone' }
 
-        # --- 3. VM-scoped role assignments (non-fatal) ---------------------
+        # --- 2. VM-scoped role assignments (non-fatal) ---------------------
         $vmRoles = @($vmUserLoginRoleId)
         if ($SelfDeallocateRoleId) { $vmRoles += $SelfDeallocateRoleId }
         try {
@@ -312,10 +377,11 @@ foreach ($decision in $selected) {
             Write-Warning "${vmName}: VM role assignments were not removed and will be orphaned. $($_.Exception.Message)"
         }
 
-        # --- 4. User access, only when this was their last desktop ---------
-        if (-not $upn) { Add-Step 'RemoveUserAccess' 'Skipped' 'No assigned user.' }
-        elseif ($hasOtherDesktop) { Add-Step 'RemoveUserAccess' 'Skipped' "$upn has another desktop." }
-        elseif (-not $userId) { Add-Step 'RemoveUserAccess' 'Skipped' "$upn no longer exists in Entra." }
+        # --- 3. User access, only when this was their last desktop ---------
+        if ($keepAccess) {
+            Add-Step 'RemoveUserAccess' $keepOutcome $keepAccess
+            if ($keepOutcome -eq 'Warning') { Write-Warning "${vmName}: $keepAccess" }
+        }
         else {
             if ($UserAccessMode -eq 'Direct') {
                 try {
@@ -335,7 +401,7 @@ foreach ($decision in $selected) {
             }
         }
 
-        # --- 5-6. Intune and Entra device records -------------------------
+        # --- 4-5. Intune and Entra device records -------------------------
         if ($deviceCleanup) {
             $nameFilter = [Uri]::EscapeDataString("displayName eq '$vmName'")
             $devices = @(Get-AvdPagedValue -Resource Graph -Uri "$graph/devices?`$filter=$nameFilter&`$select=id,deviceId,displayName,trustType" |
@@ -358,7 +424,7 @@ foreach ($decision in $selected) {
         }
         else { Add-Step 'DeleteDevices' 'Skipped' 'Device cleanup is turned off.' }
 
-        # --- 7. ServiceNow CMDB CI ----------------------------------------
+        # --- 6. ServiceNow CMDB CI ----------------------------------------
         $snHeaders = $null
         if ($serviceNowOn) {
             $snHeaders = Get-ServiceNowHeader -InstanceUrl $ServiceNowInstanceUrl -ClientId $ServiceNowClientId -ClientSecret $ServiceNowClientSecret -UserName $ServiceNowUserName -Password $ServiceNowPassword
@@ -383,6 +449,18 @@ foreach ($decision in $selected) {
         }
         else { Add-Step 'RetireCmdbCi' 'Skipped' $serviceNowSkipReason }
 
+        # --- 7. Session host ------------------------------------------------
+        # Removed only after the access steps: the registration holds the
+        # assigned user, and a retry after a failed step still needs it.
+        if ($sessionHost) {
+            # force=true only matters if a session appeared; the VM is
+            # stopped, so none can be active.
+            [void](Invoke-AvdRest -Method DELETE -Uri "$arm$([string]$sessionHost.id)?api-version=2024-04-03&force=true" -Resource Arm -AllowNotFound)
+            [void]$removedIds.Add([string]$sessionHost.id)
+            Add-Step 'RemoveSessionHost' 'Done'
+        }
+        else { Add-Step 'RemoveSessionHost' 'AlreadyDone' }
+
         # --- 8. VM, then any disk or NIC not set to delete with it ----------
         $leftovers = @()
         $osDisk = Get-ObjectProperty -InputObject $vm -Path 'properties.storageProfile.osDisk'
@@ -399,6 +477,7 @@ foreach ($decision in $selected) {
             Start-Sleep -Seconds 30
         }
         if (-not $gone) { throw "The VM was still being deleted after $VmDeletePolls polls; the next run finishes it." }
+        [void]$removedIds.Add($vmId)
         Add-Step 'DeleteVm' 'Done' 'OS disk and NIC deleted with the VM (deleteOption=Delete).'
         foreach ($resourceId in $leftovers | Where-Object { $_ }) {
             $apiVersion = if ($resourceId -match '/networkInterfaces/') { '2024-05-01' } else { '2024-03-02' }

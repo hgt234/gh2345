@@ -148,34 +148,45 @@ the plan was written always wins. A VM that is running is skipped.
 | # | Step | If it fails |
 |---|---|---|
 | 1 | Drain (`allowNewSession=false`) | Host stops; retried next run |
-| 2 | Remove the session host from the pool | Host stops; retried next run |
-| 3 | Remove VM-scoped grants: Virtual Machine User Login, self-deallocate role | Warning; the grant is left orphaned, the run continues |
-| 4a | Remove the user's Desktop Virtualization User grant on the app group (Direct mode) | Warning; the run continues |
-| 4b | Remove the user from the workload access group | Host stops; retried next run |
-| 5 | Delete the Intune managed device (matched to the Entra device ID) | Host stops; retried next run |
-| 6 | Delete the Entra device | Host stops; retried next run |
-| 7 | Set the ServiceNow CMDB CI to Retired (only when `AVD_RECLAIM_SERVICENOW_ENABLED` is `true`) | Host stops; retried next run. No CI, or several with that name: warning, nothing changed |
+| 2 | Remove VM-scoped grants: Virtual Machine User Login, self-deallocate role | Warning; the grant is left orphaned, the run continues |
+| 3a | Remove the user's Desktop Virtualization User grant on the app group (Direct mode) | Warning; the run continues |
+| 3b | Remove the user from the workload access group | Host stops; retried next run |
+| 4 | Delete the Intune managed device (matched to the Entra device ID) | Host stops; retried next run |
+| 5 | Delete the Entra device | Host stops; retried next run |
+| 6 | Set the ServiceNow CMDB CI to Retired (only when `AVD_RECLAIM_SERVICENOW_ENABLED` is `true`) | Host stops; retried next run. No CI, or several with that name: warning, nothing changed |
+| 7 | Remove the session host from the pool | Host stops; retried next run |
 | 8 | Delete the VM. The OS disk and NIC go with it (`deleteOption=Delete`, set by the build) | Host stops; retried next run |
-| 9 | Work note on the original RITM (same switch) | Warning |
+| 9 | Work note on the original RITM (same switch as step 6) | Warning |
 
-- **Steps 4a and 4b** run only when the user has no other desktop built by
-  this automation anywhere in the subscription, so access shared across
-  workloads is kept.
-- **Order:** the VM is deleted last on purpose. Its tags are the only work
-  queue, so while it exists the next run sees it as still due and finishes
-  the remaining steps. Every step treats "already gone" (404) as done.
+- **Whose access is removed (3a and 3b):** the user AVD has assigned to the
+  session host. The `RequestedFor` tag never decides this. If the two
+  disagree, the run uses the AVD assignment and records a warning. If AVD has
+  no assigned user, nobody's access is removed and the run records a warning
+  to check it by hand.
+- **When access is kept:** 3a and 3b are skipped while the user has another
+  desktop, so access shared across workloads is kept. The run reads the
+  assigned users of every personal host pool in the subscription. The tag is
+  used for one case only: a VM requested for the user that has no assigned
+  user yet, because the build grants access before it assigns the desktop. If
+  the pools cannot be read, that host stops before anything is changed.
+- **Order:** the session host goes after the access steps because it holds
+  the assigned user, which a retry still needs. The VM is deleted last
+  because its tags are the only work queue: while it exists, the next run
+  sees it as still due and finishes the remaining steps. Every step treats
+  "already gone" (404) as done.
 - **Circuit breaker:** at most `AVD_RECLAIM_MAX_DECOM_PER_RUN` decommissions
   per workload per run. A fault in the usage signal cannot remove the whole
   estate in one day.
-- **ServiceNow switch:** steps 7 and 9 are off until
+- **ServiceNow switch:** steps 6 and 9 are off until
   `AVD_RECLAIM_SERVICENOW_ENABLED` is `true` in `avd-prod-reclaim`. Off is
   the default, and undefined counts as off. While it is off, the
   decommission runs every other step and records "ServiceNow retirement is
   turned off". The CMDB CI then has to be retired by hand, or left for the
   ServiceNow team's own process. Turning it on also needs the pipeline's
   `serviceNowEnabled` parameter, which loads the ServiceNow credentials.
-  With the switch on and no credentials loaded, the decommission step stops
-  before touching any host.
+  With the switch on and no credentials loaded, Enforce stops before
+  touching any host. Report and Notify never call ServiceNow, so they only
+  warn.
 - **Not covered:** VM backups in a Recovery Services vault are kept, and
   still cost money, after the VM is deleted. Stop protection separately if
   the desktops are backed up.
@@ -244,11 +255,11 @@ including the deletes. On top of Contributor, the identity needs:
 | Need | For | Where requested |
 |---|---|---|
 | `Mail.Send` (Graph, application), limited to the sender mailbox with Exchange RBAC for Applications | Notices and digest (Graph mode) | [SERVICE-ACCOUNTS-AND-PERMISSIONS.md](SERVICE-ACCOUNTS-AND-PERMISSIONS.md) |
-| `Device.ReadWrite.All`, `DeviceManagementManagedDevices.ReadWrite.All` (Graph, application) | Steps 5-6 | same |
-| Owner of the workload access group (already held for the build) | Step 4b | same |
-| `roleAssignments/delete` in the two ABAC-constrained Assign roles ([access.bicep](../infra/access.bicep)) | Steps 3 and 4a | Redeploy access.bicep |
+| `Device.ReadWrite.All`, `DeviceManagementManagedDevices.ReadWrite.All` (Graph, application) | Steps 4-5 | same |
+| Owner of the workload access group (already held for the build) | Step 3b | same |
+| `roleAssignments/delete` in the two ABAC-constrained Assign roles ([access.bicep](../infra/access.bicep)) | Steps 2 and 3a | Redeploy access.bicep |
 | Key Vault Secrets User on the vault | SMTP mode only | same |
-| ServiceNow integration user may update the CMDB CI `install_status` and RITM `work_notes` | Steps 7 and 9 | same |
+| ServiceNow integration user may update the CMDB CI `install_status` and RITM `work_notes` | Steps 6 and 9 | same |
 
 ## 13. Configuration
 
@@ -274,10 +285,49 @@ own group can define any of the same names to override them, except
 | `AVD_RECLAIM_BCC_EUC` | `false` | Blind-copy EUC on every notice |
 | `AVD_RECLAIM_SUPPORT_TEXT` | | Last sentence of every notice |
 | `AVD_RECLAIM_KEY_VAULT_NAME`, `AVD_RECLAIM_SMTP_*` | | SMTP mode. The vault holds secrets `avd-reclaim-smtp-username` and `avd-reclaim-smtp-password` |
-| `AVD_RECLAIM_SERVICENOW_ENABLED` | `false` | `true` turns on the ServiceNow retirement steps (7 and 9). Leave it off until ServiceNow is ready |
+| `AVD_RECLAIM_SERVICENOW_ENABLED` | `false` | `true` turns on the ServiceNow retirement steps (6 and 9). Leave it off until ServiceNow is ready |
 | `SN_CMDB_TABLE`, `SN_CMDB_RETIRED_FIELD`, `SN_CMDB_RETIRED_VALUE` (ServiceNow group) | `cmdb_ci_computer`, `install_status`, `7` | CMDB retirement. Confirm the value for your instance in `sys_choice` |
 
-## 14. Lab validation (2026-12-02)
+## 14. Testing outside the pipeline
+
+Two scripts in [examples](../examples) run the same four steps from your own
+PowerShell 7 session.
+
+| Script | Touches Azure | Use it to |
+|---|---|---|
+| [Invoke-AvdReclaimMock.ps1](../examples/Invoke-AvdReclaimMock.ps1) | No. Made-up estate in memory, no sign-in | Test the logic: every decision, several days in a row, failures, the emails |
+| [Invoke-AvdReclaimDryRun.example.ps1](../examples/Invoke-AvdReclaimDryRun.example.ps1) | Reads only, as you | See what a real workload's next run would do |
+
+```powershell
+# One Enforce run against the made-up estate
+./examples/Invoke-AvdReclaimMock.ps1
+
+# Notice, waiting period, and decommission over nine daily runs
+./examples/Invoke-AvdReclaimMock.ps1 -Days 9
+
+# Report mode while ServiceNow is switched on but not set up
+./examples/Invoke-AvdReclaimMock.ps1 -Mode Report -ServiceNow OnWithoutCredentials
+
+# A missing permission: matching calls get HTTP 403
+./examples/Invoke-AvdReclaimMock.ps1 -FailOn 'DELETE .*/groups/' -Days 2
+```
+
+The mock writes the plans, results, summaries, every email as an `.html`
+file, and a list of every change to a folder under the temp directory. It
+proves the logic, not permissions or API behaviour.
+
+For the dry run, copy the template to `Invoke-AvdReclaimDryRun.ps1`
+(git-ignored), replace the placeholders, run `az login`, and run the copy. It
+cannot change anything: `-WhatIf` is fixed, and a check refuses every request
+that is not a read. It runs as you, so it does not test the connection's
+permissions.
+
+**Copy files as a set.** When the pipeline YAML and the scripts come from
+different versions, a step can fail in every mode with "A parameter cannot be
+found that matches parameter name". `tests/PipelineContract.Tests.ps1` checks
+every pipeline call against its script, and runs in the CI pipeline.
+
+## 15. Lab validation (2026-12-02)
 
 The full lifecycle was run through Azure DevOps on a workload identity
 federation connection, against a fresh session host. Lab details:
@@ -331,6 +381,9 @@ The decommission removed:
   failed too. The summary step now creates the folder and writes a note.
 
 **Still not run live:**
+- Finding the user's other desktops from AVD assignments, and removing the
+  session host after the access steps. Both were changed after this lab run
+  and are covered by the offline tests and the mock.
 - The Intune record delete (the lab tenant has no Intune).
 - The ServiceNow CMDB retire and RITM note. Confirm the `install_status`
   value for Retired on your instance.

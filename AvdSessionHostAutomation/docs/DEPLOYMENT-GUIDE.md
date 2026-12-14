@@ -680,8 +680,15 @@ What each item is for:
      be empty for an anonymous relay).
    - Grant the identity **Key Vault Secrets User** on it.
    - The relay must be reachable from the agent. Microsoft-hosted agents
-     need a relay that accepts mail from the internet; otherwise use a
-     self-hosted pool and change `pool:` in the reclaim YAML.
+     need a relay that accepts mail from the internet. For an on-premises
+     relay, run the reclaim job on a self-hosted pool: set `pool: name:`
+     on the `Reclaim` job in the reclaim YAML to the pool's name. Only the
+     reclaim pipeline moves; the build pipeline stays on Microsoft-hosted
+     agents.
+   - Self-hosted agents need PowerShell 7 and the Azure CLI, and must reach
+     Azure Resource Manager, Microsoft Graph, Key Vault, the relay, and
+     ServiceNow when it is enabled. Allow the pipeline to use the pool on
+     the pool's **Pipeline permissions** tab, or approve the first run.
 6. **ServiceNow** (when live): the integration user also needs:
    - read access to `SN_CMDB_TABLE` and `sc_req_item`;
    - write access to the `SN_CMDB_RETIRED_FIELD` field and to `work_notes`.

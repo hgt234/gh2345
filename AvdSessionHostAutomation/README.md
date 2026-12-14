@@ -173,7 +173,9 @@ Details and rationale in section 8 of
 │   ├── RECLAIM-PROCESS.md                idle detection, notices, decommission
 │   └── SERVICE-ACCOUNTS-AND-PERMISSIONS.md   the full access request
 ├── examples/
-│   └── Invoke-AvdDryRun.example.ps1    ARM what-if dry run from your own session (copy, fill, run)
+│   ├── Invoke-AvdDryRun.example.ps1    ARM what-if dry run from your own session (copy, fill, run)
+│   ├── Invoke-AvdReclaimDryRun.example.ps1   reclaim: read-only run against the real estate (copy, fill, run)
+│   └── Invoke-AvdReclaimMock.ps1       reclaim: offline run against a made-up estate
 ├── endpoint/                           guest scripts delivered by Intune (PowerShell 5.1)
 │   ├── Detect-AvdSelfDeallocate.ps1    Remediations detection script (read-only)
 │   ├── Invoke-AvdSelfDeallocate.ps1    Remediations remediation script
@@ -217,6 +219,8 @@ Details and rationale in section 8 of
     ├── Invoke-AvdDryRun.Tests.ps1      dry-run template
     ├── L2Playbook.Tests.ps1            offline playbook page: no network, in step with the Markdown
     ├── Production.Tests.ps1            scripts, pipeline, and Bicep safety
+    ├── PipelineContract.Tests.ps1      pipelines pass only parameters their scripts have
+    ├── ReclaimExamples.Tests.ps1       reclaim mock and dry run
     ├── Reclaim.Tests.ps1               idle reclaim decisions, notices, decommission
     └── Start-AvdBuild.Tests.ps1        launcher
 ```

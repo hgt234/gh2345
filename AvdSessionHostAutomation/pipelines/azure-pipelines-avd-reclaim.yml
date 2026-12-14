@@ -35,8 +35,6 @@ parameters:
     type: object
     default:
       - example-workload
-  # Loads avd-prod-servicenow so decommission retires the CMDB CI and notes
-  # the RITM. Set the default to true once the ServiceNow group exists.
   # Lab rehearsal only: a simulated "today" (yyyy-MM-dd). Refused unless the
   # workload group sets AVD_RECLAIM_ALLOW_DATE_OVERRIDE to 'true', which a
   # production group must never do. Scheduled runs leave it empty.
@@ -74,8 +72,11 @@ stages:
           - group: avd-prod-${{ workload }}
         jobs:
           - job: Reclaim
+            # Self-hosted pool, so the job can reach the on-premises SMTP
+            # relay. Use the pool's exact name from Project settings > Agent
+            # pools. For Microsoft-hosted, use vmImage: windows-latest.
             pool:
-              vmImage: windows-latest
+              name: OnPrem-Agents
             timeoutInMinutes: 120
             steps:
               # SMTP mode only. The secrets become the variables
