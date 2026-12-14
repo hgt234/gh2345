@@ -413,11 +413,24 @@ The decommission removed:
 - **Publish after a failed Plan.** When Plan failed, the publish step
   failed too. The summary step now creates the folder and writes a note.
 
+**Second run (2026-12-14), after the safety review.** The whole sequence was
+repeated on a new session host with the reviewed code, and every check
+passed. New in this run:
+- a desktop under a resource lock was skipped in Enforce;
+- a desktop whose notice went to another user was due a new notice, not a
+  removal;
+- the removal ran in the new order, with the checks after the drain and before
+  the delete, and left nothing behind;
+- the subscription-wide reads worked with a custom role holding only the four
+  subscription actions listed in SERVICE-ACCOUNTS-AND-PERMISSIONS.md section
+  3.4.
+
 **Still not run live:**
-- Everything changed after this lab run, which is covered by the offline
-  tests and the mock: finding the user's other desktops from AVD assignments,
-  the order of the decommission steps, the checks after the drain and before
-  the delete, resource locks, and the notified-user and started tags.
+- Keeping access because the user has a second desktop. The lab has one
+  desktop, so only the removal side was run live.
+- A user connecting during the drain, a missing or duplicate registration, and
+  several devices with one name. These are covered by the offline tests.
+- The reclaim job on a self-hosted pool, and the SMTP relay.
 - The Intune record delete (the lab tenant has no Intune).
 - The ServiceNow CMDB retire and RITM note. Confirm the `install_status`
   value for Retired on your instance.
