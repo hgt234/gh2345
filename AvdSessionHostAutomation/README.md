@@ -159,6 +159,9 @@ Details and rationale in section 8 of
 ├── .gitignore
 ├── PSScriptAnalyzerSettings.psd1       rules for the pipeline scripts (PowerShell 7)
 ├── README.md
+├── agent/                              self-hosted agent bootstrap (Windows PowerShell 5.1)
+│   ├── Install-AvdAgentTool.ps1        puts PowerShell 7 and the Azure CLI on PATH, installing them without admin
+│   └── PSScriptAnalyzerSettings.psd1
 ├── config/
 │   ├── avd-prod-reclaim.variables.example.yml   idle reclaim mail, thresholds, caps
 │   ├── avd-prod-servicenow.variables.example.yml
@@ -278,6 +281,7 @@ settings are in step 9 of the deployment guide.
 $findings = @(Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1)
 $findings += @(Invoke-ScriptAnalyzer -Path ./endpoint -Settings ./endpoint/PSScriptAnalyzerSettings.psd1)
 $findings += @(Invoke-ScriptAnalyzer -Path ./technician -Settings ./technician/PSScriptAnalyzerSettings.psd1)
+$findings += @(Invoke-ScriptAnalyzer -Path ./agent -Settings ./agent/PSScriptAnalyzerSettings.psd1)
 if ($findings) { $findings | Format-Table -AutoSize; throw "PSScriptAnalyzer: $(@($findings).Count) finding(s)" }
 Invoke-Pester -Path ./tests -Output Detailed
 az bicep build --file infra/session-host.bicep --stdout | Out-Null

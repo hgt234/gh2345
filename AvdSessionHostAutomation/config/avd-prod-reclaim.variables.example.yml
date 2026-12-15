@@ -55,3 +55,14 @@ variables:
   AVD_RECLAIM_SMTP_SERVER: ''
   AVD_RECLAIM_SMTP_PORT: '25'
   AVD_RECLAIM_SMTP_USE_SSL: 'true'
+  # Self-hosted Windows agents only, all optional. When the agent has no
+  # PowerShell 7.2+ or Azure CLI on PATH, the job's first step installs them
+  # in the agent tool folder (agent/Install-AvdAgentTool.ps1). Empty or
+  # undefined means the script's pinned versions. Pin a hash whenever you
+  # change a version; a mirror URL needs its hash.
+  AVD_AGENT_PWSH_VERSION: ''
+  AVD_AGENT_PWSH_SHA256: ''
+  AVD_AGENT_PWSH_ZIP_URL: ''
+  AVD_AGENT_AZURE_CLI_VERSION: ''
+  AVD_AGENT_AZURE_CLI_SHA256: ''
+  AVD_AGENT_AZURE_CLI_ZIP_URL: ''

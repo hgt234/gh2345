@@ -685,10 +685,41 @@ What each item is for:
      on the `Reclaim` job in the reclaim YAML to the pool's name. Only the
      reclaim pipeline moves; the build pipeline stays on Microsoft-hosted
      agents.
-   - Self-hosted agents need PowerShell 7 and the Azure CLI, and must reach
-     Azure Resource Manager, Microsoft Graph, Key Vault, the relay, and
-     ServiceNow when it is enabled. Allow the pipeline to use the pool on
-     the pool's **Pipeline permissions** tab, or approve the first run.
+   - Self-hosted agents need PowerShell 7.2 or later and the Azure CLI. On
+     a **Windows** agent the job's first step, *Check PowerShell 7 and the
+     Azure CLI* ([agent/Install-AvdAgentTool.ps1](../agent/Install-AvdAgentTool.ps1)),
+     handles this without an administrator:
+     - a copy already on the agent's PATH is used as it is (PowerShell only
+       when 7.2 or later; any Azure CLI version);
+     - otherwise it installs the pinned ZIP packages (PowerShell 7.6.11 LTS,
+       Azure CLI 2.94.1) into the agent tool folder,
+       `$(Agent.ToolsDirectory)`, and puts them on PATH for the rest of the
+       job. The folder is kept between runs, so the download (about 200 MB)
+       happens once per version;
+     - each download is checked before use. The PowerShell ZIP must match the
+       hash published with its GitHub release, and `pwsh.exe` must be
+       signed by Microsoft. The Azure CLI ZIP must match a pinned hash (one
+       is recorded in the script for the default version), and `python.exe`
+       must be signed by the Python Software Foundation. A failed check
+       stops the job before anything else runs.
+
+     For that first install the agent needs outbound HTTPS to `github.com`
+     and `release-assets.githubusercontent.com` (PowerShell) and
+     `azcliprod.blob.core.windows.net` (Azure CLI). Where that is blocked,
+     put the ZIPs on an internal mirror and set `AVD_AGENT_PWSH_ZIP_URL` and
+     `AVD_AGENT_AZURE_CLI_ZIP_URL`, each with its `_SHA256`. To change a
+     version, set `AVD_AGENT_PWSH_VERSION` or `AVD_AGENT_AZURE_CLI_VERSION`
+     together with its hash (`AVD_AGENT_PWSH_SHA256` is optional for the
+     GitHub download). These are all optional variables in
+     `avd-prod-reclaim` ([example](../config/avd-prod-reclaim.variables.example.yml)).
+     The Azure CLI ZIP package is marked as preview by Microsoft. To use
+     the MSI instead, have an administrator install it and restart the agent
+     service; the step then finds it on PATH. A Linux agent skips the step,
+     so install `pwsh` and `az` on it beforehand.
+   - The agent must also reach Azure Resource Manager, Microsoft Graph, Key
+     Vault, the relay, and ServiceNow when it is enabled. Allow the pipeline
+     to use the pool on the pool's **Pipeline permissions** tab, or approve
+     the first run.
 6. **ServiceNow** (when live): the integration user also needs:
    - read access to `SN_CMDB_TABLE` and `sc_req_item`;
    - write access to the `SN_CMDB_RETIRED_FIELD` field and to `work_notes`.

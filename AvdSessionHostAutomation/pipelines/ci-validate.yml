@@ -31,7 +31,7 @@ steps:
         Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force
 
   - task: PowerShell@2
-    displayName: PSScriptAnalyzer (pipeline scripts on PowerShell 7 rules, guest scripts on 5.1 rules)
+    displayName: PSScriptAnalyzer (pipeline scripts on PowerShell 7 rules, guest, technician, and agent scripts on 5.1 rules)
     inputs:
       pwsh: true
       targetType: inline
@@ -40,6 +40,7 @@ steps:
         $findings = @(Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1)
         $findings += @(Invoke-ScriptAnalyzer -Path ./endpoint -Settings ./endpoint/PSScriptAnalyzerSettings.psd1)
         $findings += @(Invoke-ScriptAnalyzer -Path ./technician -Settings ./technician/PSScriptAnalyzerSettings.psd1)
+        $findings += @(Invoke-ScriptAnalyzer -Path ./agent -Settings ./agent/PSScriptAnalyzerSettings.psd1)
         if ($findings) {
           $findings | Format-Table RuleName, ScriptName, Line, Message -AutoSize | Out-String -Width 200 | Write-Host
           throw "PSScriptAnalyzer: $(@($findings).Count) finding(s)"

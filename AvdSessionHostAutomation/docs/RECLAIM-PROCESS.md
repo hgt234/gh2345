@@ -320,6 +320,9 @@ own group can define any of the same names to override them, except
 | `AVD_RECLAIM_KEY_VAULT_NAME`, `AVD_RECLAIM_SMTP_*` | | SMTP mode. The vault holds secrets `avd-reclaim-smtp-username` and `avd-reclaim-smtp-password` |
 | `AVD_RECLAIM_SERVICENOW_ENABLED` | `false` | `true` turns on the ServiceNow retirement steps (6 and 9). Leave it off until ServiceNow is ready |
 | `SN_CMDB_TABLE`, `SN_CMDB_RETIRED_FIELD`, `SN_CMDB_RETIRED_VALUE` (ServiceNow group) | `cmdb_ci_computer`, `install_status`, `7` | CMDB retirement. Confirm the value for your instance in `sys_choice` |
+| `AVD_AGENT_PWSH_VERSION`, `AVD_AGENT_AZURE_CLI_VERSION` | `7.6.11`, `2.94.1` | Self-hosted Windows agents: versions installed in the agent tool folder when the agent has no usable copy. See DEPLOYMENT-GUIDE.md step 14.1 |
+| `AVD_AGENT_PWSH_SHA256`, `AVD_AGENT_AZURE_CLI_SHA256` | | Hash pins for those downloads. Set one whenever you change a version |
+| `AVD_AGENT_PWSH_ZIP_URL`, `AVD_AGENT_AZURE_CLI_ZIP_URL` | | Internal mirror for the downloads; each needs its hash |
 
 ## 14. Testing outside the pipeline
 

@@ -81,6 +81,45 @@ stages:
               name: OnPrem-Agents
             timeoutInMinutes: 120
             steps:
+              # Windows agents: puts PowerShell 7 and the Azure CLI on PATH
+              # for the steps below, installing them in the agent tool folder
+              # (no admin rights) when the machine has neither. Runs under
+              # Windows PowerShell 5.1 because pwsh may not exist yet. The
+              # AVD_AGENT_* variables are optional; undefined means the
+              # script's pinned versions with no extra hash pin. A Linux
+              # agent skips this step and needs pwsh and az preinstalled.
+              - task: PowerShell@2
+                displayName: Check PowerShell 7 and the Azure CLI
+                condition: and(succeeded(), eq(variables['Agent.OS'], 'Windows_NT'))
+                env:
+                  TOOL_ROOT: $(Agent.ToolsDirectory)
+                  DOWNLOAD_DIRECTORY: $(Agent.TempDirectory)
+                  PWSH_VERSION: $(AVD_AGENT_PWSH_VERSION)
+                  PWSH_SHA256: $(AVD_AGENT_PWSH_SHA256)
+                  PWSH_ZIP_URL: $(AVD_AGENT_PWSH_ZIP_URL)
+                  AZURE_CLI_VERSION: $(AVD_AGENT_AZURE_CLI_VERSION)
+                  AZURE_CLI_SHA256: $(AVD_AGENT_AZURE_CLI_SHA256)
+                  AZURE_CLI_ZIP_URL: $(AVD_AGENT_AZURE_CLI_ZIP_URL)
+                inputs:
+                  pwsh: false
+                  targetType: inline
+                  script: |
+                    $toolParameters = @{ ToolRoot = $env:TOOL_ROOT; DownloadDirectory = $env:DOWNLOAD_DIRECTORY }
+                    $optional = [ordered]@{
+                      PwshVersion = $env:PWSH_VERSION
+                      PwshSha256 = $env:PWSH_SHA256
+                      PwshZipUrl = $env:PWSH_ZIP_URL
+                      AzureCliVersion = $env:AZURE_CLI_VERSION
+                      AzureCliSha256 = $env:AZURE_CLI_SHA256
+                      AzureCliZipUrl = $env:AZURE_CLI_ZIP_URL
+                    }
+                    foreach ($name in @($optional.Keys)) {
+                      # An undefined variable arrives as its literal $(NAME).
+                      $value = [string]$optional[$name]
+                      if ($value.Trim() -and $value -notmatch '\A\$\(') { $toolParameters[$name] = $value.Trim() }
+                    }
+                    & 'agent/Install-AvdAgentTool.ps1' @toolParameters
+
               # SMTP mode only. The secrets become the variables
               # $(avd-reclaim-smtp-username) and $(avd-reclaim-smtp-password).
               - task: AzureKeyVault@2
