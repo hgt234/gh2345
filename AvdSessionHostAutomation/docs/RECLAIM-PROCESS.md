@@ -317,7 +317,7 @@ own group can define any of the same names to override them, except
 | `AVD_RECLAIM_EUC_MAILBOX` | | Escalations, ownerless notices, digest |
 | `AVD_RECLAIM_BCC_EUC` | `false` | Blind-copy EUC on every notice |
 | `AVD_RECLAIM_SUPPORT_TEXT` | | Last sentence of every notice |
-| `AVD_RECLAIM_KEY_VAULT_NAME`, `AVD_RECLAIM_SMTP_*` | | SMTP mode. The vault holds secrets `avd-reclaim-smtp-username` and `avd-reclaim-smtp-password` |
+| `AVD_RECLAIM_KEY_VAULT_NAME`, `AVD_RECLAIM_SMTP_*` | | SMTP mode. For an authenticated relay the vault holds secrets `avd-reclaim-smtp-username` and `avd-reclaim-smtp-password`; leave the vault name empty for an anonymous relay. `AVD_RECLAIM_SMTP_USE_SSL` (default `true`) requires STARTTLS |
 | `AVD_RECLAIM_SERVICENOW_ENABLED` | `false` | `true` turns on the ServiceNow retirement steps (6 and 9). Leave it off until ServiceNow is ready |
 | `SN_CMDB_TABLE`, `SN_CMDB_RETIRED_FIELD`, `SN_CMDB_RETIRED_VALUE` (ServiceNow group) | `cmdb_ci_computer`, `install_status`, `7` | CMDB retirement. Confirm the value for your instance in `sys_choice` |
 | `AVD_AGENT_PWSH_VERSION`, `AVD_AGENT_AZURE_CLI_VERSION` | `7.6.11`, `2.94.1` | Self-hosted Windows agents: versions installed in the agent tool folder when the agent has no usable copy. See DEPLOYMENT-GUIDE.md step 14.1 |

@@ -384,6 +384,21 @@ Describe 'Reclaim common helpers' {
         $global:Reclaimcalls.Count | Should -Be 0
     }
 
+    It 'sends to an anonymous relay without credentials when the Key Vault step was skipped' {
+        # Undefined secret variables arrive as their literal macros.
+        Mock Send-AvdSmtpMessage { }
+        Send-AvdReclaimMail -Mode Smtp -SmtpServer 'relay.example.test' -SmtpPort 25 -From 'n@example.test' -To 'a@example.test' -Subject 's' -HtmlBody 'x' `
+            -SmtpUserName (ConvertFrom-AdoMacro '$(avd-reclaim-smtp-username)') -SmtpPassword (ConvertFrom-AdoMacro '$(avd-reclaim-smtp-password)') -Confirm:$false
+        Should -Invoke Send-AvdSmtpMessage -Times 1 -Exactly -ParameterFilter { $null -eq $Client.Credentials -and -not $Client.EnableSsl -and $Client.Port -eq 25 }
+    }
+
+    It 'signs in to an authenticated relay when credentials are given' {
+        Mock Send-AvdSmtpMessage { }
+        Send-AvdReclaimMail -Mode Smtp -SmtpServer 'relay.example.test' -SmtpUseSsl -From 'n@example.test' -To 'a@example.test' -Subject 's' -HtmlBody 'x' `
+            -SmtpUserName 'relay-user' -SmtpPassword 'fixture-password' -Confirm:$false
+        Should -Invoke Send-AvdSmtpMessage -Times 1 -Exactly -ParameterFilter { $Client.Credentials.UserName -eq 'relay-user' -and $Client.EnableSsl }
+    }
+
     It 'refuses every change and every email while the run is read-only' {
         $script:AvdReadOnly = $true
         try {
@@ -1178,7 +1193,8 @@ Describe 'Reclaim pipelines' {
     }
 
     It 'reads Key Vault only in SMTP mode and loads ServiceNow only when enabled' {
-        $script:reclaimYaml | Should -Match "(?s)task: AzureKeyVault@2.*?condition: and\(succeeded\(\), eq\(variables\['AVD_RECLAIM_MAIL_MODE'\], 'Smtp'\)\)"
+        # Also only with a vault name: an anonymous relay needs no Key Vault.
+        $script:reclaimYaml | Should -Match "(?s)task: AzureKeyVault@2.*?condition: and\(succeeded\(\), eq\(variables\['AVD_RECLAIM_MAIL_MODE'\], 'Smtp'\), ne\(variables\['AVD_RECLAIM_KEY_VAULT_NAME'\], ''\)\)"
         $script:reclaimYaml | Should -Match ([regex]::Escape("`${{ if eq(parameters.serviceNowEnabled, true) }}:"))
     }
 

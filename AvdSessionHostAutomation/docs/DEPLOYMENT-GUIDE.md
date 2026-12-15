@@ -675,10 +675,14 @@ What each item is for:
    the user's grants orphaned, with a warning.
 4. **Group ownership.** Already in place from step 4.4; nothing new.
 5. **SMTP mode only:**
-   - Create a Key Vault, or use an existing one, with secrets
-     `avd-reclaim-smtp-username` and `avd-reclaim-smtp-password` (both may
-     be empty for an anonymous relay).
-   - Grant the identity **Key Vault Secrets User** on it.
+   - **Anonymous relay** (no credentials; the relay allow-lists the agent's
+     IP address): no Key Vault is needed. Leave `AVD_RECLAIM_KEY_VAULT_NAME`
+     empty; the pipeline then skips the Key Vault step and sends without
+     signing in.
+   - **Authenticated relay:** create a Key Vault, or use an existing one,
+     with secrets `avd-reclaim-smtp-username` and
+     `avd-reclaim-smtp-password`, set `AVD_RECLAIM_KEY_VAULT_NAME` to it,
+     and grant the identity **Key Vault Secrets User** on it.
    - The relay must be reachable from the agent. Microsoft-hosted agents
      need a relay that accepts mail from the internet. For an on-premises
      relay, run the reclaim job on a self-hosted pool: set `pool: name:`

@@ -120,11 +120,15 @@ stages:
                     }
                     & 'agent/Install-AvdAgentTool.ps1' @toolParameters
 
-              # SMTP mode only. The secrets become the variables
-              # $(avd-reclaim-smtp-username) and $(avd-reclaim-smtp-password).
+              # SMTP mode with an authenticated relay only. The secrets become
+              # the variables $(avd-reclaim-smtp-username) and
+              # $(avd-reclaim-smtp-password). An anonymous relay (allow-listed
+              # by IP) leaves AVD_RECLAIM_KEY_VAULT_NAME empty: this step is
+              # skipped, both variables stay undefined, and the scripts send
+              # without credentials.
               - task: AzureKeyVault@2
                 displayName: Read the SMTP relay credentials
-                condition: and(succeeded(), eq(variables['AVD_RECLAIM_MAIL_MODE'], 'Smtp'))
+                condition: and(succeeded(), eq(variables['AVD_RECLAIM_MAIL_MODE'], 'Smtp'), ne(variables['AVD_RECLAIM_KEY_VAULT_NAME'], ''))
                 inputs:
                   azureSubscription: $(AVD_RECLAIM_SERVICE_CONNECTION)
                   KeyVaultName: $(AVD_RECLAIM_KEY_VAULT_NAME)

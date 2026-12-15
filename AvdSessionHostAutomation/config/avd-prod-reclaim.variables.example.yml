@@ -30,9 +30,11 @@ variables:
   #   Graph: sendMail as AVD_RECLAIM_SENDER. The connection's identity needs
   #          Mail.Send, limited to that mailbox with Exchange RBAC for
   #          Applications (SERVICE-ACCOUNTS-AND-PERMISSIONS.md).
-  #   Smtp:  an internal relay. Credentials come from Key Vault secrets
-  #          avd-reclaim-smtp-username and avd-reclaim-smtp-password (leave
-  #          both empty for an anonymous relay). The agent must reach the relay.
+  #   Smtp:  an internal relay. For an authenticated relay the credentials
+  #          come from Key Vault secrets avd-reclaim-smtp-username and
+  #          avd-reclaim-smtp-password in AVD_RECLAIM_KEY_VAULT_NAME. For an
+  #          anonymous relay that allow-lists the agent's IP, leave
+  #          AVD_RECLAIM_KEY_VAULT_NAME empty. The agent must reach the relay.
   AVD_RECLAIM_MAIL_MODE: Graph
   AVD_RECLAIM_SENDER: avd-notices@example.test
   # EUC or service desk mailbox: escalations, unassigned and leaver desktops,
@@ -50,7 +52,9 @@ variables:
   # the ServiceNow team is ready; turning it on also needs the pipeline's
   # serviceNowEnabled parameter (DEPLOYMENT-GUIDE.md step 14.3).
   AVD_RECLAIM_SERVICENOW_ENABLED: 'false'
-  # Smtp mode only.
+  # Smtp mode only. Empty key vault name means an anonymous relay.
+  # AVD_RECLAIM_SMTP_USE_SSL 'true' requires STARTTLS on the relay; set
+  # 'false' for a relay that does not offer it.
   AVD_RECLAIM_KEY_VAULT_NAME: ''
   AVD_RECLAIM_SMTP_SERVER: ''
   AVD_RECLAIM_SMTP_PORT: '25'
